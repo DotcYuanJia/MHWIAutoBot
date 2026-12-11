@@ -1,0 +1,207 @@
+-- From the project root: lua tests/runtime.lua
+local observation = {quest_id=450, player_ready=true, playing=true, weapon_type=0,
+    target_found=true, target_unique_index=7, health_ratio=1, mounted=false, distance=12}
+local active, result, verified = true, false, false
+local function object(methods)
+    return {call = function(_, name, ...) if methods[name] then return methods[name](...) end end}
+end
+local function value(v) return function() return v end end
+local director = object({isQuestClearShowing = value(false)})
+local mission = object({get_IsActiveQuest = function() return active end, get_QuestDirector=value(director)})
+local gui = object({isQuestResultFlowActive = function() return result end, isOpenFullScreenUI=value(false)})
+sdk = {get_managed_singleton = function(name)
+    if name == "app.MissionManager" then return mission end
+    if name == "app.GUIManager" then return gui end
+end}
+local stages = {}
+local goal = {mission_id=450, asset_id="600100", enemy_name="Rey Dau", title="Silent Flash"}
+package.loaded["orange.quest"] = {offline=value(true), available=value(true),
+    resolve=function(selector)
+        if not selector or selector=="600100" then return goal end
+        return nil, "unknown quest"
+    end}
+package.loaded["orange.items"] = {}
+package.loaded["orange.hits"] = {observe=function() end,reset=function() end,suspend=function() end}
+package.loaded["orange.supply"] = {stop=function() end}
+package.loaded["orange.sensors"] = {sample=function() return observation end}
+package.loaded["orange.combat"] = {new=function() return {step=function() return {action="attack"}, "sample attack" end} end}
+package.loaded["orange.loot"] = {new=function()
+    return {observe=function() end, settled=function() return verified end,
+        step=function()
+            stages[#stages+1] = result and "rewards" or "loot"
+            return stages[#stages], "waiting for inventory receipt", nil, {verified=verified}
+        end}
+end}
+local runtime = require("orange.runtime")
+local function tick(t, session)
+    return runtime.tick(t, true, {session=session or "test"})
+end
+assert(tick(1).phase == "hunt")
+assert(tick(1.2).encounter == 1)
+observation.aim_kind = "right_wing"
+assert(tick(1.3).arrived_at == 1)
+observation.target_found = false
+local gap = tick(1.4)
+assert(gap.phase == "target_gap" and gap.arrived_at == 1 and gap.intent == nil)
+observation.target_found = true
+assert(tick(1.7).encounter == 1)
+observation.distance = 56
+assert(tick(2).phase == "hunt")
+assert(tick(3.3).phase == "travel")
+observation.distance = 11
+assert(tick(4).encounter == 2)
+observation.target_unique_index = 8
+assert(tick(4.2).encounter == 3)
+observation.success = true
+assert(tick(5).phase == "loot")
+result, observation.result = true, true
+assert(tick(6).phase == "rewards")
+active, result, observation.result, observation.playing = false, false, false, false
+assert(tick(7).phase == "unconfirmed")
+
+active, result, observation.result, observation.playing, observation.success = true, false, false, true, false
+assert(tick(10, "next").phase == "hunt")
+observation.success = true
+assert(tick(11, "next").phase == "loot")
+result, observation.result, verified = true, true, true
+assert(tick(12, "next").phase == "rewards")
+active, result, observation.result, observation.playing = false, false, false, false
+assert(tick(13, "next").phase == "complete")
+
+-- A pending consumption receipt never owns the physical input stream.
+active, result = true, false
+observation.playing, observation.success, observation.result = true, false, false
+observation.inventory, observation.buffs = {demon_powder=2}, {powder=0}
+observation.player_position = {x=0,z=0}
+local current, calls, sent, rejected, available = nil, 0, 0, 0, true
+package.loaded["orange.combat"].new = function() return {
+    step=function() return current, "engagement" end,
+    item_dispatched=function() sent=sent+1 end,
+    item_rejected=function() rejected=rejected+1 end
+} end
+package.loaded["orange.items"].quick_use = function(name)
+    calls=calls+1
+    assert(name=="demon_powder")
+    return available, "test shortcut"
+end
+current={action="strafe",sprint=true,direction="left",side_item="demon_powder",duration=.38}
+local moving = tick(20,"side")
+assert(moving.intent==current and moving.item_request.accepted and sent==1)
+assert(tick(20.06,"side").intent==current and calls==1 and observation.item_pending)
+current={action="attack"}
+assert(tick(20.12,"side").intent==current)
+current={action="dodge",direction="right"}
+assert(tick(20.18,"side").intent==current)
+observation.inventory.demon_powder=1
+observation.player_position={x=3,z=4}
+local receipt=tick(20.24,"side")
+assert(receipt.last_item.verified and receipt.last_item.distance_m==5 and receipt.intent==current)
+available=false
+current={action="approach",sprint=true,side_item="demon_powder"}
+local refused=tick(20.3,"side")
+assert(not refused.item_request.accepted and refused.intent==current and rejected==1)
+current={action="attack",side_item="demon_powder"}
+assert(not tick(20.36,"side").item_request and calls==2)
+assert(runtime.tick(21,true,{session="inspect",operation="check",quest="600100"}).phase=="complete")
+assert(runtime.tick(22,true,{session="bad",operation="hunt",quest="bogus"}).phase=="blocked")
+assert(runtime.tick(23,true,{session="start",operation="hunt",quest="600100"}).quest==goal)
+assert(runtime.tick(24,true,{session="start",operation="hunt",quest="other"}).phase=="blocked")
+observation.quest_id=999
+assert(runtime.tick(25,true,{session="another",operation="hunt",quest="600100"}).phase=="blocked")
+active, observation.playing, observation.quest_id = false, false, nil
+assert(runtime.tick(26,true,{session="late",operation="hunt",quest="600100",resume=true}).phase=="blocked")
+active, observation.playing, observation.quest_id = true, true, 450
+observation.distance,observation.max_health,observation.in_combat,observation.drawn=135,100,false,false
+observation.inventory={well_done_steak=5}
+local selected = 1
+package.loaded["orange.items"].cursor = function() return selected,8,true end
+current={action="use_item",item="well_done_steak"}
+assert(tick(30,"meal").intent.action=="next_item")
+selected=8
+assert(not tick(30.3,"meal").intent)
+assert(tick(30.45,"meal").intent.action=="use_selected")
+observation.max_health=150
+current={action="mount"}
+assert(tick(31,"meal").last_item.verified)
+selected,observation.max_health=1,100
+current={action="use_item",item="well_done_steak"}
+assert(tick(35,"abandon").intent.action=="next_item")
+observation.in_combat,observation.distance=true,6
+current={action="dodge"}
+assert(tick(35.05,"abandon").intent.action=="dodge")
+-- Reproduce e04d54's transition: active quest, playing=false, success
+-- still false for a tick after the killing hit, then a harvest window.
+active,observation.playing,observation.target_hp=true,false,0
+local gap=tick(362.468,"abandon")
+assert(gap.phase=="quest_end" and not gap.intent)
+observation.success=true
+assert(tick(362.58,"abandon").phase=="loot")
+result,observation.result,verified=true,true,true
+assert(tick(425,"abandon").phase=="rewards")
+active,result,observation.result,observation.success=false,false,false,false
+assert(tick(430,"abandon").phase=="complete")
+print("runtime engagement, short observation loss, loot and settlement passed")
+
+-- Placement uses the actual item bar. A GUI request for a barrel in 8c726e
+-- produced neither a consumed stack nor a new UID.
+local api=package.loaded["orange.items"]
+local bars=package.loaded["orange.barrels"]
+local usable,can_place=true,true
+local choice,wanted=1,196
+api.cursor=function(n)assert(n=="mega_barrel_bomb");return choice,wanted,usable end
+api.quick_use=function()error("Barrel bypassed the selection checks")end
+bars.sample=function(o)
+    o.barrel_can_place,o.barrel_owned_count,o.barrel_entities=can_place,0,{}
+end
+goal.enemy_id,observation.target_id=24,24
+active,result,observation.playing,observation.result,observation.success=true,false,true,false,false
+observation.quest_id,observation.target_unique_index,observation.target_proof=450,7,"tracked_instance"
+observation.action_name,observation.motion_bank_id,observation.motion_id="app.Em0156_00Action.cDamageSleep",4,40
+observation.head_position,observation.player_position={x=1,y=1,z=1},{x=1.5,y=0,z=1}
+observation.head_age,observation.head_height,observation.distance=0.05,1.0,5
+observation.target_hp,observation.hit_count,observation.drawn,observation.mounted=1000,3,false,false
+observation.hunter_action_name,observation.move_action_enabled="app.PlayerCommonAction.cRunStop",true
+observation.damage_action,observation.prone=false,false
+observation.inventory={mega_barrel_bomb=2}
+local function placement(s,now)
+    local req={at=now,kind="mega_barrel_bomb",before=2,known={}}
+    observation.wakeup={uid=7,stable=now-.3,baseline=3,hp=1000,stage="verify",request=req}
+    current={action="use_item",item="mega_barrel_bomb",item_mode="place"}
+    return req,tick(now,s)
+end
+local q,out=placement("place",500)
+assert(out.intent.action=="next_item" and not q.barrel_input_at and q.selection_started==500)
+current=nil;choice=196
+assert(tick(500.22,"place").intent==nil) -- first positive ID and usable frame
+usable=false;assert(tick(500.33,"place").intent==nil) -- invalidates the positive sample
+usable=true;assert(tick(500.45,"place").intent==nil)
+out=tick(500.56,"place")
+assert(out.intent.action=="use_selected" and out.intent.item=="mega_barrel_bomb")
+assert(q.barrel_input_at==500.56 and out.item_request.path=="barrel_selected")
+assert(not tick(500.7,"place").intent) -- single request
+choice=14
+q,out=placement("interrupt",510);assert(out.intent.action=="next_item")
+current={action="dodge",direction="left"}
+out=tick(510.16,"interrupt")
+assert(out.intent.action=="dodge" and q.selection_cancelled and not q.barrel_input_at)
+q,out=placement("wrong_target",520);assert(out.intent.action=="next_item")
+current=nil;choice=196;observation.target_unique_index=8
+assert(not tick(520.25,"wrong_target").intent and q.selection_cancelled and not q.barrel_input_at)
+observation.target_unique_index=7
+q,out=placement("awake",530);current=nil
+observation.motion_id=41
+assert(not tick(530.21,"awake").intent and q.selection_cancelled)
+observation.motion_id=40
+q,out=placement("pause",540);current=nil
+runtime.tick(540.1,false,{session="pause"})
+assert(q.selection_cancelled and not q.barrel_input_at)
+q,out=placement("moving",550);current=nil
+observation.player_position={x=1.78,y=0,z=1}
+assert(not tick(550.12,"moving").intent and not q.barrel_input_at) -- still sliding, re-arm the match
+observation.player_position={x=4,y=0,z=1}
+assert(not tick(550.24,"moving").intent and q.selection_cancelled)
+observation.player_position={x=1.5,y=0,z=1}
+can_place=false
+q,out=placement("cannot_place",560)
+assert(not out.intent and q.selection_cancelled and not q.barrel_input_at)
+print("Barrel cursor: two fresh matching frames, interruption, different target, waking and focus loss passed")

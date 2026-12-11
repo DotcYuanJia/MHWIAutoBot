@@ -1,0 +1,111 @@
+local Sneak=require("orange.sneak")
+local function obj(fields) return {call=function(_,k,...)
+    local v=fields[k];if type(v)=="function" then return v(...)end;return v
+end} end
+local game_obj={}
+local player_aim={}
+local hunter=obj({get_GameObject=game_obj,get_SightController=obj(player_aim)})
+local flags={get_IsCombatPl=false,get_IsCombatEm=false,get_StealthIconPos={x=0,y=2,z=1},
+    ["isEnableStealthAttack(via.GameObject)"]=function(actor)assert(actor==game_obj);return false end}
+local browser=obj(flags)
+local facing={forward_x=0,forward_z=1}
+local camera={[2]={x=0,y=0,z=-1}}
+local position={x=5,y=0,z=12}
+local function sample(now)
+    local o={quest_id=450,playing=true,target_found=true,target_id=23,target_unique_index=51,
+        target_position={x=0,y=0,z=0},player_position=position,in_combat=false,
+        distance=13,drawn=false,mounted=false,move_action_enabled=true,health_ratio=1,weapon_type=0}
+    Sneak.observe(browser,hunter,o,facing,camera,now)
+    return o
+end
+local function ref(id,uid)return obj({get_EmID=id,get_UniqueIndex=uid})end
+local c=Sneak.new()
+local obs=sample(1)
+local intent,reason,r=c:step(obs,1)
+assert(r.handled and (intent.action=="turn" or intent.action=="approach"))
+assert(not obs.sneak.behind and obs.sneak.rear_distance>10 and intent.action~="sneak_attack")
+flags["isEnableStealthAttack(via.GameObject)"]=true
+player_aim.get_RayHitEnemyStealthAttack=ref(23,999)
+obs=sample(1.5)
+assert(obs.sneak.eligible and not obs.sneak.sight_match)
+intent,reason,r=c:step(obs,1.5)
+assert(not intent or intent.action~="sneak_attack")
+player_aim.get_RayHitEnemyStealthAttack=ref(23,51)
+obs=sample(2)
+intent,reason,r=c:step(obs,2)
+assert(not intent or intent.action~="sneak_attack")
+position={x=0,y=0,z=-3}
+obs=sample(2.2)
+intent,reason,r=c:step(obs,2.2)
+assert(intent.action=="sneak_attack" and r.attempts==1)
+obs.hunter_action_name="app.Wp00Action.cStealthAttack"
+intent,reason,r=c:step(obs,2.3)
+assert(not intent and r.executed and r.handled)
+obs.last_hit_action=obs.hunter_action_name;obs.last_hit_damage=200;obs.last_hit_time=2.35
+intent,reason,r=c:step(obs,2.4)
+assert(not intent and not r.handled and r.hit_confirmed and r.damage==200)
+local function no_f(obs)
+    local x=Sneak.new();local a=x:step(obs,3)
+    assert(not a or a.action~="sneak_attack")
+end
+obs=sample(3);obs.in_combat=true;no_f(obs)
+obs=sample(3);obs.mounted=true;no_f(obs)
+obs=sample(3);obs.drawn=true;no_f(obs)
+obs=sample(3);obs.sneak.at=1;no_f(obs)
+obs=sample(3);obs.sneak.combat_monster=true;no_f(obs)
+obs=sample(3);obs.health_ratio=.3;no_f(obs)
+c=Sneak.new();obs=sample(4);obs.move_action_enabled=false;c:step(obs,4)
+obs=sample(4.3);obs.sneak.eligible=false
+intent,reason,r=c:step(obs,4.3);assert(reason=="sneak_eligibility_lost" and not r.handled)
+c=Sneak.new();obs=sample(10);obs.sneak.sight_match=false;c:step(obs,10)
+obs=sample(18);intent,reason,r=c:step(obs,18);assert(reason=="opening_window_expired" and not r.handled)
+-- 8c726e: the hunter can be "move enabled" during the scripted mounted jump,
+-- and the monster's eligible bit flickers *before* a usable on-foot prompt.
+c=Sneak.new()
+local function replay(t,ride,mounted,eligible,sight)
+    local o=sample(t)
+    o.hunter_action_name="app.PlayerCommonAction."..ride
+    o.mounted,o.sneak.eligible,o.sneak.sight_match=mounted,eligible,sight
+    return c:step(o,t)
+end
+intent,reason,r=replay(44.98,"cPorterRideStepFallJump",true,false,false)
+assert(not intent and r.handled and reason=="wait_for_grounded_ride")
+intent,reason,r=replay(45.53,"cPorterRideRun",true,false,false)
+assert(intent.action=="dismount" and r.dismount_requests==1)
+intent,reason,r=replay(45.69,"cPorterRideRun",true,true,false)
+assert(not intent and r.handled)
+intent,reason,r=replay(46.69,"cPorterDismountMoving",true,true,false)
+assert(not intent and r.handled)
+intent,reason,r=replay(48.75,"cPorterDismountLandMoving",false,false,false)
+assert(not intent and r.handled and reason=="finish_dismount_before_sneak")
+intent,reason,r=replay(52.09,"cIdle",false,false,false)
+assert(r.handled and intent and (intent.action=="turn" or intent.action=="approach"))
+intent,reason,r=replay(52.48,"cRun",false,true,true)
+assert(intent.action=="sneak_attack" and r.attempts==1)
+-- An ignored ground dismount can be retried once, never in another jump.
+c=Sneak.new()
+assert(replay(60,"cPorterRideIdle",true,false,false).action=="dismount")
+assert(replay(60.4,"cPorterRideRun",true,false,false)==nil)
+assert(replay(61.5,"cPorterRideStepJump",true,false,false)==nil)
+assert(replay(61.7,"cPorterRideRun",true,false,false).action=="dismount")
+intent,reason,r=replay(63.2,"cPorterRideIdle",true,false,false)
+assert(not intent and not r.handled and reason=="dismount_not_confirmed")
+-- Dangerous contact always releases the opener even during a transition.
+c=Sneak.new()
+obs=sample(65)
+obs.hunter_action_name="app.PlayerCommonAction.cPorterRideDash"
+obs.mounted,obs.mount_navigating,obs.distance=true,true,19.77
+obs.sneak.sight_match,obs.sneak.eligible,obs.sneak.behind=false,true,true
+obs.sneak.rear_bearing,obs.sneak.rear_distance=5,17
+intent,reason,r=c:step(obs,65)
+assert(not intent and r.handled and reason=="ride_to_rear_dismount")
+obs.sneak.at,obs.distance=65.5,13.9
+assert(c:step(obs,65.5).action=="dismount")
+obs.sneak.at,obs.mounted=66.4,false
+obs.hunter_action_name="app.PlayerCommonAction.cPorterDismountLandMoving"
+assert(c:step(obs,66.4).action=="approach","walk immediately after a grounded landing")
+c=Sneak.new(); replay(70,"cPorterRideStepFallJump",true,true,false)
+obs=sample(70.1);obs.mounted=true;obs.in_combat=true
+intent,reason,r=c:step(obs,70.1)
+assert(intent==nil and not r.handled and reason=="monster_engaged")
+print("Sneak: rear steering, sheathing, one-shot target-verified F, native action/hit confirmation and fallback passed")

@@ -1,0 +1,197 @@
+-- One optional opening sneak attack. Use the ordinary F command only when
+-- both the monster and the hunter's sight controller identify the opportunity.
+local Sneak={}
+Sneak.__index=Sneak
+
+local function invoke(obj,name,...)
+    if not obj then return nil,false end
+    local ok,v=pcall(obj.call,obj,name,...)
+    if ok then return v,true end
+    return nil,false
+end
+local function finite(n)return type(n)=="number" and n==n and math.abs(n)<math.huge end
+local function xyz(v)
+    return v and finite(v.x) and finite(v.y) and finite(v.z)
+end
+local function direction(matrix,p,q)
+    if not matrix or not xyz(p) or not xyz(q) then return end
+    local x,z=q.x-p.x,q.z-p.z
+    local axis=matrix[2]
+    local fx,fz=-axis.x,-axis.z
+    if fx*fx+fz*fz<0.001 then return end
+    local distance=math.sqrt(x*x+z*z)
+    return distance>0.05 and math.deg(math.atan(fx*z-fz*x,fx*x+fz*z)) or 0,distance
+end
+local probe, next_read
+function Sneak.reset_readings() probe,next_read=nil,nil end
+
+function Sneak.observe(browser,hunter,obs,facing,matrix,now)
+    if not browser or not hunter or not finite(obs.target_unique_index) or obs.target_unique_index<0
+        or not finite(obs.distance) or obs.distance>25 or obs.in_combat~=false or obs.ending or obs.success or obs.failed
+        or (obs.hit_count or 0)>0 then Sneak.reset_readings();return end
+    if not probe or probe.uid~=obs.target_unique_index or probe.mission~=obs.quest_id
+        or not next_read or now>=next_read or now<probe.at then
+        local player=invoke(hunter,"get_GameObject")
+        local allowed
+        if player then allowed=invoke(browser,"isEnableStealthAttack(via.GameObject)",player) end
+        local ray,ray_ok=invoke(invoke(hunter,"get_SightController"),"get_RayHitEnemyStealthAttack")
+        local ray_match
+        if ray_ok then
+            ray_match=false
+            if ray then
+                local target_id=invoke(ray,"get_EmID")
+                local uid=invoke(ray,"get_UniqueIndex")
+                ray_match=uid==obs.target_unique_index and target_id==obs.target_id
+            end
+        end
+        local icon=invoke(browser,"get_StealthIconPos")
+        local t=obs.target_position
+        if not xyz(icon) or not xyz(t) or (icon.x-t.x)^2+(icon.y-t.y)^2+(icon.z-t.z)^2>625 then icon=nil end
+        probe={at=now,uid=obs.target_unique_index,mission=obs.quest_id,eligible=allowed,
+            sight_match=ray_match,combat_player=invoke(browser,"get_IsCombatPl"),
+            combat_monster=invoke(browser,"get_IsCombatEm"),
+            icon=icon and {x=icon.x,y=icon.y,z=icon.z} or nil}
+        next_read=now+0.08
+    end
+    local p,t=obs.player_position,obs.target_position
+    local s={uid=probe.uid,at=probe.at,eligible=probe.eligible,sight_match=probe.sight_match,
+        combat_player=probe.combat_player,combat_monster=probe.combat_monster}
+    obs.sneak=s
+    if not xyz(p) or not xyz(t) then return end
+    s.target_bearing=direction(matrix,p,probe.icon or t)
+    local fx,fz=facing and facing.forward_x,facing and facing.forward_z
+    if not finite(fx) or not finite(fz) then return end
+    local dx,dz=p.x-t.x,p.z-t.z
+    local along,side=dx*fx+dz*fz,fx*dz-fz*dx
+    -- Stay on the nearer flank while in front of the target. When behind
+    -- it, close on a point three metres aft of its root, never across its face.
+    local offset=along < -2 and 0 or (side<0 and -6 or 6)
+    local rear={x=t.x-3*fx-fz*offset,y=t.y,z=t.z-3*fz+fx*offset}
+    s.rear_bearing,s.rear_distance=direction(matrix,p,rear)
+    s.behind=along < -1
+end
+
+function Sneak.new() return setmetatable({report={attempts=0},next_input=0},Sneak) end
+local function stealth(name)
+    return name=="app.Wp00Action.cStealthAttack" or name=="app.Wp00Action.cStealthJumpAttack"
+end
+-- These are sustained, on-ground ride actions observed in real hunts. Landing
+-- and step-fall jumps may both report move_action_enabled=true.
+local ride_ground={
+    ["app.PlayerCommonAction.cPorterRideRun"]=true,
+    ["app.PlayerCommonAction.cPorterRideDash"]=true,
+    ["app.PlayerCommonAction.cPorterRideIdle"]=true,
+}
+local function dismounting(name)
+    return type(name)=="string" and name:match("^app%.PlayerCommonAction%.cPorterDismount")~=nil
+end
+function Sneak:step(obs,now)
+    local r=self.report
+    local function result(handled,detail,intent)
+        r.handled,r.state=handled,detail
+        return intent,detail,r
+    end
+    local function stop(detail)
+        self.finished=true
+        return result(false,detail)
+    end
+    local function press(detail,action,duration)
+        self.next_input=now+duration+0.07
+        return result(true,detail,{action=action,duration=duration})
+    end
+    if self.finished then return result(false,r.state) end
+    if obs.playing~=true or obs.loading or obs.ending or obs.success or obs.failed then return result(false,"outside_opening") end
+    if self.uid and obs.target_unique_index~=self.uid then return stop("opening_target_lost") end
+    if self.sent_at then
+        if stealth(obs.hunter_action_name) then r.executed=true end
+        if stealth(obs.last_hit_action) and finite(obs.last_hit_time) and obs.last_hit_time>=self.sent_at then
+            r.hit_confirmed,r.damage=true,obs.last_hit_damage
+            return stop("sneak_hit_confirmed")
+        end
+        if r.executed and not stealth(obs.hunter_action_name) then return stop("sneak_animation_observed") end
+        if not r.executed and (obs.damage_action or obs.prone or (obs.health_ratio or 0)<0.75) then
+            return stop("sneak_interrupted")
+        end
+        if now-self.sent_at>(r.executed and 5 or 1.2) then return stop("sneak_request_ended") end
+        return result(true,"await_sneak_animation")
+    end
+    if (obs.hit_count or 0)>0 or obs.in_combat==true or obs.damage_action or obs.prone
+        or (obs.enemy_state and (obs.enemy_state.combat_player or obs.enemy_state.combat_started_at)) then
+        return stop("monster_engaged")
+    end
+    if not obs.target_found or not finite(obs.distance) or obs.distance>20 then return result(false,"outside_sneak_range") end
+    local s=obs.sneak
+    if not s or s.uid~=obs.target_unique_index or not finite(s.at) or now-s.at>0.20 or s.at>now then
+        -- A stale sample between two fresh ones must not let ordinary travel
+        -- dismount in mid-air or ordinary melee draw on the undetected target.
+        if self.last_probe and now-self.last_probe<0.30 and obs.in_combat==false and
+            (not s or s.uid==obs.target_unique_index) then
+            return result(true,"await_fresh_opening_sample")
+        end
+        return result(false,"sneak_unobserved")
+    end
+    if s.combat_player or s.combat_monster then return stop("monster_engaged") end
+    if s.combat_player~=false or s.combat_monster~=false or obs.in_combat~=false or obs.weapon_type~=0
+        or obs.target_airborne==true or (obs.health_ratio or 0)<0.75 then return result(false,"sneak_gate_unavailable") end
+    self.last_probe=now
+    if not self.transit_deadline then self.transit_deadline,self.uid=now+12,s.uid end
+    if now>=self.transit_deadline or (self.deadline and now>=self.deadline) then return stop("opening_window_expired") end
+    if obs.mounted==true then
+        if not ride_ground[obs.hunter_action_name] then return result(true,"wait_for_grounded_ride") end
+        -- 9530c4 dismounted from 19.77 m along the rear axis, then landed
+        -- 9 m short of the intended point as the monster took off.
+        if not self.last_dismount and obs.mount_navigating==true and obs.distance>14
+            and s.eligible and s.behind and finite(s.rear_bearing) and math.abs(s.rear_bearing)<18 then
+            self.ride_in=self.ride_in or now
+            if now-self.ride_in<.70 then return result(true,"ride_to_rear_dismount") end
+        end
+        if self.last_dismount and now-self.last_dismount<1.4 then return result(true,"waiting_for_dismount") end
+        if (r.dismount_requests or 0)>=2 then return stop("dismount_not_confirmed") end
+        r.dismount_requests=(r.dismount_requests or 0)+1
+        self.last_dismount=now
+        return press("dismount_for_sneak","dismount",0.15)
+    end
+    if obs.mounted~=false then return result(false,"mount_unknown") end
+    if dismounting(obs.hunter_action_name) then
+        if obs.hunter_action_name:match("cPorterDismountLandMoving$") and obs.move_action_enabled==true
+            and now>=self.next_input and s.eligible and s.behind and not s.sight_match
+            and finite(s.rear_distance) and s.rear_distance>3 and finite(s.rear_bearing) and math.abs(s.rear_bearing)<15 then
+            self.next_input=now+.18
+            return result(true,"walk_out_of_landing",{action="approach",duration=.2,steer_degrees=s.rear_bearing})
+        end
+        return result(true,"finish_dismount_before_sneak")
+    end
+    if not self.deadline then self.deadline=now+7.5 end
+    if now<self.next_input then return result(true,"opening_input_settling") end
+    if obs.drawn==true then
+        if self.sheathed then return result(true,"waiting_for_sheathe") end
+        self.sheathed=true
+        return press("sheathe_for_sneak","sheathe",0.16)
+    end
+    if obs.drawn~=false or s.eligible==nil or s.sight_match==nil then return result(false,"eligibility_unreadable") end
+    local prompt=s.eligible and s.sight_match and s.behind~=false
+    if prompt then self.saw_foot_prompt=true end
+    if self.saw_foot_prompt and s.eligible==false then return stop("sneak_eligibility_lost") end
+    if prompt and obs.move_action_enabled==true then
+        self.sent_at=now
+        r.at,r.uid,r.attempts=now,s.uid,1
+        return press("use_confirmed_sneak","sneak_attack",0.09)
+    end
+    if obs.move_action_enabled~=true then return result(true,"wait_for_opening_movement") end
+    local face,dist=s.rear_bearing,s.rear_distance
+    if s.behind and dist and (dist<1.0 or s.eligible) then
+        face=s.target_bearing
+        dist=obs.distance>2.5 and obs.distance or 0
+    elseif not finite(face) and s.eligible and finite(s.target_bearing) then
+        face,dist=s.target_bearing,0
+    end
+    if not finite(face) or not finite(dist) then return result(false,"rear_geometry_unavailable") end
+    if math.abs(face)>16 then
+        self.next_input=now+0.12
+        return result(true,"turn_for_sneak",{action="turn",degrees=math.max(-50,math.min(50,face))})
+    end
+    if dist<0.75 then return result(true,"waiting_for_native_sneak_prompt") end
+    self.next_input=now+0.24
+    return result(true,"walk_to_sneak_position",{action="approach",duration=0.20,steer_degrees=face})
+end
+return Sneak

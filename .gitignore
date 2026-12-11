@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+backups/
+runs/
+calibration/runs/
+calibration/native/*.json
+calibration/measured.json
+calibration/实测.md
+*.dll
+*.exe
+*.pak
+*.mp4
+*.mkv
+*.wav
+*.zip
