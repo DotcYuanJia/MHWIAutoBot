@@ -12,6 +12,15 @@ The goal is to finish a hunt using only what is visible on screen and standard g
 
 ## Gameplay demos
 
+<p align="center">
+  <img src="docs/media/rey-roar-tackle.gif" width="49%" alt="" />
+  <img src="docs/media/rey-perfect-guard.gif" width="49%" alt="" />
+</p>
+<p align="center">
+  <img src="docs/media/rey-offset.gif" width="49%" alt="" />
+  <img src="docs/media/rey-wake-up.gif" width="49%" alt="" />
+</p>
+
 ### Tackle through a roar, then land True Charged Slash
 
 ![Rathalos rears up to roar. The hunter Tackles while charging, then lands a True Charged Slash.](docs/media/roar-tackle.gif)
@@ -28,7 +37,7 @@ The game confirmed both rolls, and the hunter took no damage during either windo
 
 ![Rathalos spits fire from the air. The hunter rolls right twice to avoid the flames.](docs/media/fire-dodge.gif)
 
-All three GIFs come from the same Rathalos hunt (`620011`), starting at 01:08.65, 02:14.05, and 02:53.03 in the original recording. The clips have action captions and slow down key moments. The bot defeated Rathalos; a person claimed the rewards in that run.
+The three Rathalos GIFs come from the same Rathalos hunt (`620011`), starting at 01:08.65, 02:14.05, and 02:53.03 in the original recording. The clips have action captions and slow down key moments. The bot defeated Rathalos; a person claimed the rewards in that run.
 
 ## Current implementation
 
@@ -79,16 +88,17 @@ Input pauses when the game loses focus. **Press F8 to stop the bot and take over
 
 ## Hunt results
 
-The prototype has completed the Wounded Hollow Rathalos quest (`620011`). Times are from the in-game results. All fully automated runs confirmed three carves, reward claims, and the results screen closing.
+Times are from the in-game results. All fully automated runs confirmed three carves, reward claims, and the results screen closing.
 
 | Run | In-game time | Faints | Result |
 | --- | ---: | ---: | --- |
+| `f06b5a` · `600100` | 25:00.75 | 0 | Fully automated |
 | `99a139` | 6:18.45 | 0 | Fully automated |
 | `c92539` | 7:36.88 | 0 | Fully automated |
 | `e04d54` (GIF source) | 5:32.94 | 0 | Automated hunt; manual reward claim |
 | `8c726e` | 8:12.62 | 1 | Fully automated after the victory-state fix |
 
-These runs used different policy versions and monster health values and cannot establish a clear rate. Quest availability depends on the player's save and events. [Opening sneak attacks](orange/sneak.lua) have not yet confirmed a hit in a live hunt. [Sleep wake-ups](orange/wakeup.lua) have confirmed barrel placement, but the intended finishing strike has not yet been verified as the first direct hit.
+These runs used different policy versions and monster health values and cannot establish a clear rate. Quest availability depends on the player's save and events.
 
 ## Training and review
 

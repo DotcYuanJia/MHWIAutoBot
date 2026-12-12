@@ -64,6 +64,17 @@ assert(select(3,fallback:step(2.1,obs))==nil)
 fallback.address=tostring(target_obj:get_address())
 assert(select(3,fallback:step(2.2,obs)).action=="confirm")
 assert(fallback.report.access_proof=="tracked_dead_and_carvable")
+local slope=Loot.new(loot.goal)
+slope.address=tostring(target_obj:get_address())
+slope:observe(obs)
+obs.player_position.x,obs.player_position.y=.23,2.04
+assert(select(3,slope:step(2.25,obs)).action=="confirm")
+assert(math.abs(slope.report.horizontal-.23)<.001 and slope.report.carcass_distance>2)
+assert(select(3,slope:step(4.25,obs)).action=="confirm")
+assert(select(3,slope:step(6.25,obs)).action=="strafe")
+obs.player_position.y=4
+assert(not select(3,slope:step(7.3,obs)),"reject a different ledge")
+obs.player_position.y=0
 btn.get_IconState=4
 assert(select(3,loot:step(3,obs)).action=="confirm")
 obs.hunter_action_name="app.PlayerCommonAction.cHagitori"

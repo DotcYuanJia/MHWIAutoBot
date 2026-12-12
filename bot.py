@@ -50,24 +50,55 @@ if os.name == "nt":
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
 
 
-def read(path):
+def _snapshot(path):
+    """Return the JSON and the timestamp of the very same open file."""
     try:
         if os.name != "nt":
-            return json.loads(path.read_text(encoding="utf-8-sig"))
-        # REFramework replaces status.json by rename. FILE_SHARE_DELETE lets
-        # that rename proceed even during a read of the previous snapshot.
-        handle = open_shared(str(path), 0x80000000, 7, None, 3, 0x80, None)
-        if handle == ctypes.c_void_p(-1).value:
-            return {}
-        try:
-            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
-        except OSError:
-            kernel.CloseHandle(handle)
-            raise
-        with os.fdopen(fd, "r", encoding="utf-8-sig") as stream:
-            return json.load(stream)
+            stream = path.open("rb")
+        else:
+            # Share reads, writes and deletions with the REFramework writer.
+            handle = open_shared(str(path), 0x80000000, 7, None, 3, 0x80, None)
+            if handle == ctypes.c_void_p(-1).value:
+                return {}, None
+            try:
+                fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+            except OSError:
+                kernel.CloseHandle(handle)
+                raise
+            stream = os.fdopen(fd, "rb")
+        # Close before parsing. Windows rename can still fail while a reader
+        # holds an existing destination, including with FILE_SHARE_DELETE.
+        with stream:
+            stamp = os.fstat(stream.fileno()).st_mtime_ns
+            raw = stream.read()
+        return json.loads(raw.decode("utf-8-sig")), stamp
     except (OSError, UnicodeError, json.JSONDecodeError):
-        return {}
+        return {}, None
+
+
+def read(path):
+    return _snapshot(path)[0]
+
+
+class StatusReader:
+    """Avoid repeatedly opening/decoding unchanged status between game ticks."""
+    def __init__(self, path):
+        self.path = path
+        self.stamp = self.status = None
+
+    def poll(self):
+        try:
+            stamp = self.path.stat().st_mtime_ns
+        except OSError:
+            self.stamp = self.status = None
+            return {}, float("inf")
+        if stamp != self.stamp:
+            self.status, self.stamp = _snapshot(self.path)
+        if self.stamp is None:
+            return {}, float("inf")
+        # Never grant fresh age to an old command when the pathname has
+        # already been replaced by a newer snapshot during parsing.
+        return self.status, (time.time_ns() - self.stamp) / 1e9
 
 
 def write(path, data):
@@ -150,7 +181,7 @@ def install(game, data):
     print("Installed. In a running game select REFramework > ScriptRunner > Reset scripts.")
 
 
-def run(game, data, operation="hunt", quest=None, resume=False):
+def run(game, data, operation="hunt", quest=None, resume=False, parts=None):
     from orange_input import Executor
     status_path = data / "status.json"
     initial = read(status_path)
@@ -160,7 +191,7 @@ def run(game, data, operation="hunt", quest=None, resume=False):
         raise SystemExit(str(initial.get("detail")))
     if operation == "restock" and initial.get("supports_restock") is not True:
         raise SystemExit("Install the updated scripts and reset REFramework scripts before standalone restock.")
-    if operation in {"hunt", "check", "drill"}:
+    if operation in {"hunt", "check", "drill", "shadow"}:
         if initial.get("quest_protocol") != 1:
             raise SystemExit("Run python bot.py install, then reload the scripts in REFramework.")
         if quest is None:
@@ -187,16 +218,21 @@ def run(game, data, operation="hunt", quest=None, resume=False):
     folder.mkdir(exist_ok=True)
     trace = folder / (time.strftime("%Y%m%d-%H%M%S") + "-" + session[:6] + ".jsonl")
     cmd = {"boot": initial["boot"], "session": session, "operation": operation, "resume": resume}
+    if parts is not None:
+        cmd["config"] = {"parts": parts}
     task = "Camp restock"
     if quest:
         cmd["quest"] = quest["asset_id"]
-        label = {"check": "Quest check", "hunt": "Offline hunt", "drill": "Wounded Hollow drill"}[operation]
+        label = {"check": "Quest check", "hunt": "Offline hunt", "drill": "Wounded Hollow drill",
+                 "restock": "Camp restock", "shadow": "Read-only observation"}[operation]
         task = f"{label} · {quest['title']} · {quest['enemy_name']}"
     print(f"{task}. Focus the game. F8 stops input. Log: {trace}", flush=True)
     last_seq, last_phase, last_detail, last_record = -1, "", "", 0
     lease, started, focus_last = 0, time.monotonic(), None
     last_heartbeat = started
+    reader = StatusReader(status_path)
     previous_action = None
+    detailed = operation in ("shadow","drill") or (operation == "hunt" and cmd.get("quest") == "600100")
     try:
         with trace.open("w", encoding="utf-8", buffering=1) as log:
             while True:
@@ -206,12 +242,8 @@ def run(game, data, operation="hunt", quest=None, resume=False):
                     return "stopped by F8"
                 if read(data / "stop.json").get("session") == session:
                     return "stopped by command"
-                status = read(status_path)
+                status, file_age = reader.poll()
                 foreground = controller.foreground()
-                try:
-                    file_age = time.time() - status_path.stat().st_mtime
-                except FileNotFoundError:
-                    file_age = float("inf")
                 if not status or file_age > 3:
                     controller.release()
                     if now - last_heartbeat > 15:
@@ -226,23 +258,37 @@ def run(game, data, operation="hunt", quest=None, resume=False):
                     lease, focus_last = now + 0.45, foreground
                 seq = status.get("sequence")
                 if status.get("session") == session and seq != last_seq:
+                    status = dict(status)
                     intent = status.get("intent")
                     phase = status.get("phase")
                     detail = status.get("detail")
-                    if intent and operation == "check":
+                    if intent and operation in ("check","shadow"):
                         return "blocked Unexpected input during quest inspection"
+                    status["status_file_age_ms"] = round(1000*max(0,file_age),2)
+                    if last_seq >= 0 and seq>last_seq+1:
+                        status["skipped_statuses"] = seq-last_seq-1
                     if intent and phase not in END:
-                        if foreground:
+                        if phase in {"hunt","travel"} and file_age>.25:
+                            controller.release()
+                            status["dispatch"] = "stale"
+                        elif foreground:
+                            before = time.monotonic()
                             status["dispatch"] = "sent" if controller.apply(intent) else "rejected"
+                            status["dispatch_elapsed"] = round(before-started,5)
+                            status["dispatch_cost_ms"] = round((time.monotonic()-before)*1000,3)
                         else:
                             status["dispatch"] = "no_focus"
                     sample = status.get("obs") or {}
                     action = (sample.get("action_name"), sample.get("hunter_action_name"),
                               sample.get("hit_count"), sample.get("body_attack_set"))
-                    engaged = phase == "hunt" and sample.get("target_found")
-                    record_frame = engaged and (action != previous_action or operation == "drill")
-                    if record_frame or phase != last_phase or detail != last_detail or intent or status.get("item_request") or now-last_record >= 1:
-                        record = dict(status, elapsed=round(now-started, 3), foreground=foreground)
+                    nearby_ride = (phase == "travel" and cmd.get("quest") == "600100"
+                                   and sample.get("mounted") and (sample.get("distance") or 1e6) <= 85)
+                    engaged = (phase in {"hunt","shadow"} or nearby_ride) and sample.get("target_found")
+                    record_frame = engaged and (action != previous_action or detailed)
+                    if (record_frame or phase != last_phase or detail != last_detail or intent
+                            or status.get("item_request") or sample.get("sharpening")
+                            or sample.get("offset_response") or now-last_record >= 1):
+                        record = dict(status, elapsed=round(now-started, 3), foreground=foreground, operation=operation)
                         if phase in {"hunt", "travel"}:
                             record.pop("supply", None)
                         log.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -262,27 +308,30 @@ def run(game, data, operation="hunt", quest=None, resume=False):
         controller.release()
         write(data / "command.json", dict(cmd, enabled=False))
         lock.close()
-        if operation == "drill" and trace.exists():
+        if detailed and trace.exists():
             from analyze_hunt import report
             review = trace.with_suffix(".md")
             try:
                 review.write_text(report([trace], 90), encoding="utf-8")
-                print(f"Drill report saved to {review}")
+                print(f"Hunt report saved to {review}")
             except (OSError, ValueError) as exc:
-                print(f"Could not generate the drill report. Raw log: {trace}. {exc}", file=sys.stderr)
+                print(f"Could not generate the report. Raw log: {trace}. {exc}", file=sys.stderr)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["install", "list", "pick", "check", "run", "drill", "restock", "status", "stop"])
+    parser.add_argument("command", choices=["install", "list", "pick", "check", "run", "drill", "shadow", "restock", "status", "stop"])
+    parser.add_argument("--parts", choices=["live","shadow"], help="Compare hit-zone choices in shadow mode or apply them in live mode. The shadow command never sends input.")
     parser.add_argument("--quest", help="Quest ID or exact Chinese title. Use a keyword with list.")
     parser.add_argument("--resume", action="store_true", help="Resume only the specified quest if it is already in progress.")
     parser.add_argument("--game", type=Path, default=DEFAULT_GAME)
     args = parser.parse_args()
     if args.resume and args.command not in {"run", "drill"}:
         parser.error("--resume applies only to run and drill")
-    if args.quest is not None and args.command not in {"list", "check", "run", "drill"}:
-        parser.error("--quest applies only to list, check, run, and drill")
+    if args.quest is not None and args.command not in {"list","check","run","drill","restock","shadow"}:
+        parser.error("--quest applies only to list, check, run, drill, shadow, and restock")
+    if args.parts and args.command not in {"run","drill","shadow"}:
+        parser.error("--parts applies only to run, drill, and shadow")
     game = args.game.resolve()
     data = game / "reframework" / "data" / "OrangeAutoBot"
     if args.command == "list":
@@ -304,7 +353,7 @@ def main():
             print("Stop requested")
     else:
         quest = None
-        if args.command in {"pick", "run", "check", "drill"}:
+        if args.command in {"pick", "run", "check", "drill","shadow"} or (args.command == "restock" and args.quest is not None):
             quests = catalog()["quests"]
             if args.command == "pick":
                 quest = pick_quest([q for q in quests if not q.get("training_only")])
@@ -314,7 +363,7 @@ def main():
                 default = "109005" if args.command == "drill" else DEFAULT_QUEST
                 quest = select_quest(quests, default if args.quest is None else args.quest)
         operation = "hunt" if args.command in {"pick", "run"} else args.command
-        result = run(game, data, operation, quest, args.resume)
+        result = run(game, data, operation, quest, args.resume, args.parts)
         print(result)
         return 0 if result.startswith(("complete", "stopped")) else 1
     return 0

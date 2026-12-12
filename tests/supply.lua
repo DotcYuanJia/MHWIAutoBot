@@ -4,8 +4,8 @@ local now = 0
 os.clock = function() return now end
 local enums = {POUCH=0, BOX=1, DefaultBox=0, DefaultPouch=1, ITEM_0000=1,
     ITEM_0196=169, ITEM_0194=167, ITEM_0001=2, ITEM_0003=4, ITEM_0152=125, ITEM_0202=175,
-    ITEM_0223=196, ITEM_0013=14}
-local needs = {[1]=10,[169]=5,[167]=5,[2]=10,[4]=2,[125]=10,[175]=3,[196]=2,[14]=2}
+    ITEM_0223=196, ITEM_0013=14, ITEM_0004=5, ITEM_0204=177, ITEM_0010=11}
+local needs = {[1]=10,[169]=5,[167]=5,[2]=10,[4]=2,[125]=10,[175]=3,[196]=2,[14]=2,[5]=1,[177]=2,[11]=3}
 local stocks, hooks, camp, mode, native_calls, ammo_calls, accepted
 local function reset(native)
     now, camp, mode, hooks, native_calls, ammo_calls, accepted = 0, true, native, {}, 0, 0, -1
@@ -80,6 +80,15 @@ local partial,options,intent=step(s,3.2,true)
 assert(partial=="partial" and options.result=="partial" and options.moved.mega_potion==7)
 assert(options.items.mega_demondrug=="unchanged" and intent==nil and native_calls==1)
 
+s=reset("normal")
+stocks[5],stocks[177],stocks[11]={0,995},{1,1927},{1,1727}
+step(s,0);step(s,0.5)
+stocks[177],stocks[11]={2,1926},{3,1725}
+step(s,.65)
+local support_phase,support=step(s,.95)
+assert(support_phase=="done" and support.moved.dust_of_life==1 and support.moved.lifepowder==2)
+assert(support.items.ancient_potion=="absent_from_pouch" and support.empty_items.ancient_potion==nil)
+
 s=reset("one_side")
 step(s,0);step(s,0.5)
 step(s,0.8)
@@ -141,7 +150,7 @@ sdk.find_type_definition=function(t)
             return object(function(_,id,amount)
                 assert(amount.type_definition and amount._HasValue==true)
                 local qty=amount._Value
-                assert(id==4 or id==125 or id==175 or id==196 or id==14)
+                assert(id==4 or id==125 or id==175 or id==196 or id==14 or id==5 or id==177 or id==11 or id==1 or id==2)
                 assert(stocks[id][1]==0 and qty<=needs[id] and qty<=stocks[id][2])
                 single_calls[#single_calls+1]=id
                 if not expect_noop then stocks[id][1],stocks[id][2]=qty,stocks[id][2]-qty end
@@ -193,11 +202,22 @@ assert(tr.empty_items.large_barrel_bomb.result=="mega_preferred" and #single_cal
 single_calls={};s=reset("normal");stocks[196],stocks[14],stocks[125]={0,0},{0,4},{10,30}
 for i=0,40 do tp,tr=step(s,i*.12) end
 assert(tr.barrel_supply=="large_carried" and tr.moved.large_barrel_bomb==2 and #single_calls==1)
+single_calls={};s=reset("normal")
+stocks[5],stocks[177],stocks[11],stocks[125]={0,3},{0,3},{0,2},{10,30}
+for i=0,40 do now=i*.12;tp,tr=s.step("king","600100") end
+assert(tp=="done" and #single_calls==3 and tr.moved.ancient_potion==1)
+assert(tr.moved.dust_of_life==2 and tr.moved.lifepowder==2 and stocks[11][2]==0)
+single_calls={};s=reset("no_op")
+stocks[2],stocks[125]={0,9978},{10,30}
+for i=0,40 do now=i*.12;tp,tr=s.step("king","600100") end
+assert(tp=="done" and #single_calls==1 and tr.moved.mega_potion==10)
+assert(stocks[2][1]==10 and stocks[2][2]==9968)
 sdk.get_managed_singleton=get_singleton
 sdk.find_type_definition=get_type
 local observation={player_ready=true, playing=false, accepted_quest_id=-1, result=false, ending=false}
-local supply_steps=0
-package.loaded["orange.supply"]={step=function()
+local supply_steps,last_selector=0,nil
+package.loaded["orange.supply"]={step=function(_,selector)
+    last_selector=selector
     supply_steps=supply_steps+1
     return "done",{detail="verified",moved={mega_potion=7}}
 end}
@@ -219,4 +239,7 @@ observation.accepted_quest_id=-1
 observation.result=true
 assert(runtime.tick(2,true,{session="c",operation="restock"}).phase=="blocked")
 assert(supply_steps==1)
+observation.result=false
+assert(runtime.tick(3,true,{session="d",operation="restock",quest="600100"}).phase=="complete")
+assert(supply_steps==2 and last_selector=="600100")
 print("Restock: native conservation, zero slots, shortages, exact menu confirmation and unsafe-state guards passed")

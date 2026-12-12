@@ -1,7 +1,7 @@
 -- These named WP tracks were observed opening and closing in the training
 -- arena. Pre-cancel is an input-buffer flag, not a promise of execution.
 local C = {}
-local named = {dodge="CancelIndex_Dodge", guard="CancelIndex_Guard"}
+local named = {dodge="CancelIndex_Dodge", guard="CancelIndex_Guard",sheathe="CancelIndex_WpOff"}
 local cache = {}
 
 function C.record(name)

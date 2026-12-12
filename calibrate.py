@@ -307,6 +307,70 @@ class TrialSession:
         print(self.label, flush=True)
 
 
+    def protection(self, extra=False, verify=False):
+        """Input/transition tests. Strike the air so hit-stop is measured separately."""
+        def phase(name,threshold=0,timeout=4.7):
+            ok=self.wait(lambda f: (f.get("base_action") or "").rsplit(".",1)[-1] in name.split("|")
+                         and f.get("motion_frame",-1)>=threshold,timeout)
+            if not ok:self.event("source_frame_not_observed",source=name,threshold=threshold)
+            return ok
+
+        # Each step names the source action, its pre-input threshold and
+        # a single physical command. No action is forced through a game API.
+        roll="cDodge|cDodgeFront|cDodgeLeft|cDodgeRight|cDodgeBack"
+        vertical=("cIdle|cIdleTurn",0,"attack",.09,{})
+        stronger=("cVerticalSlash",42,"attack",.11,{})
+        charge=("cIdle|cIdleTurn",0,"charge",2.70,{})
+        tackle=("cCharge",8,"tackle",.11,{"confirmed_charge":True})
+        side=("cIdle|cIdleTurn",0,"secondary",.11,{})
+        def key(name,f,action,duration=.12,**kw):
+            return (name,f,action,duration,kw)
+        trials=[
+            ("charge-tackle-guard",[charge,tackle,key("cTackle",46,"guard",.54)]),
+            ("charge-tackle-leap",[charge,tackle,key("cTackle",31,"secondary",.12,leap=True)]),
+            ("roll-front-tackle",[key("cIdle|cIdleTurn",0,"dodge",direction="forward"),key(roll,17,"attack")]),
+            ("roll-left-tackle",[key("cIdle|cIdleTurn",0,"dodge",direction="left"),key(roll,19,"attack")]),
+            ("roll-right-guard",[key("cIdle|cIdleTurn",0,"dodge",direction="right"),key(roll,13,"guard",.70)]),
+            ("vertical-to-guard",[vertical,key("cVerticalSlash",61,"guard",.61)]),
+            ("side-to-secondary-f57",[side,key("cSideSlash",57,"secondary")]),
+            ("side-to-secondary-f73",[side,key("cSideSlash",73,"secondary")]),
+            ("strong-to-secondary-f56",[vertical,stronger,key("cStrongVerticalSlash",56,"secondary")]),
+            ("strong-to-secondary-f70",[vertical,stronger,key("cStrongVerticalSlash",70,"secondary")]),
+            ("strong-charge-tackle",[vertical,key("cVerticalSlash",42,"charge",2.7),key("cStrongCharge",24,"tackle",confirmed_charge=True)]),
+            ("strong-to-step-guard",[vertical,stronger,key("cStrongVerticalSlash",82,"approach",.25),
+                  key("cAttackToWalk|cAttackToWalkLater",1,"guard",.42)]),
+        ]
+        if extra:
+            trials=[
+                ("roll-guard",[key("cIdle|cIdleTurn",0,"dodge",direction="forward"),key(roll,14,"guard",.72)]),
+                ("side-tackle-guard",[side,key("cSideSlash",56,"secondary"),key("cTackle",43,"guard",.56)]),
+                ("strong-hold-guard",[vertical,stronger,key("cStrongVerticalSlash",99,"guard",.69)]),
+                ("vertical-step-guard",[vertical,key("cVerticalSlash",63,"approach",.22),
+                         key("cAttackToWalk|cAttackToWalkLater",1,"guard",.42)]),
+                ("strong-charge-shoulder",[vertical,key("cVerticalSlash",43,"charge",2.7),
+                         key("cStrongCharge",22,"tackle",confirmed_charge=True)]),
+                ("true-charge-shoulder",[vertical,stronger,key("cStrongVerticalSlash",57,"charge",2.72),
+                         key("cSpiritCharge",74,"tackle",confirmed_charge=True)]),
+                ("roll-right-to-guard",[key("cIdle|cIdleTurn",0,"dodge",direction="right"),key(roll,18,"guard",.66)]),
+                ("guard-roll-shoulder",[key("cIdle|cIdleTurn",0,"guard",1.2),
+                         key("cGuard",12,"dodge",direction="left"),key(roll,18,"attack")]),
+            ]
+        if verify:
+            trials=[trials[0],trials[2],trials[6],trials[10]]
+        for label,steps in trials:
+            self.label="setup"
+            self.cancel_target=None
+            self.arm()
+            self.label=label
+            self.event("start")
+            for source,threshold,action,duration,kw in steps:
+                if not phase(source,threshold):break
+                self.press(action,duration,**kw)
+            self.wait(lambda f:False,.78)
+            self.ctrl.release()
+            self.event("end",returned_idle=self.neutral())
+            print(label,self.frame.get("tick"),flush=True)
+
     def moving_item(self):
         item = self.measure_item
         self.label = "moving-use-" + item
@@ -461,6 +525,8 @@ def measure(game, ctrl, suite, condition, seconds, item="demon_powder", route="q
             raise RuntimeError("Training stream did not start")
         if suite == "moving-item":
             session.moving_item()
+        if suite in ("protection","protection-extra","protection-check"):
+            session.protection(suite=="protection-extra",suite=="protection-check")
         if suite == "mobility-sheathe":
             session.moving_sheathe(continuous=True)
         if suite == "mobility":
@@ -548,7 +614,7 @@ def main():
     parser.add_argument("mode", choices=["map", "world-map", "map-click", "confirm", "back",
                                          "left", "right", "down", "up", "measure", "position", "dismount",
                                          "restock", "box-side"])
-    parser.add_argument("--suite", choices=["probe", "moves", "cancel", "edge", "combo", "pouch", "observe", "mobility", "mobility-sheathe", "moving-item", "all"], default="all")
+    parser.add_argument("--suite", choices=["probe", "moves", "cancel", "edge", "combo", "pouch", "observe", "mobility", "mobility-sheathe", "moving-item", "protection", "protection-extra", "protection-check", "all"], default="all")
     parser.add_argument("--item",choices=["demon_powder","max_potion","mega_potion"],default="demon_powder")
     parser.add_argument("--route",choices=["quick","selected"],default="quick")
     parser.add_argument("--seconds", type=float, default=25)

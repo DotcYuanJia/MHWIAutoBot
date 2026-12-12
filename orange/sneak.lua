@@ -169,12 +169,22 @@ function Sneak:step(obs,now)
         return press("sheathe_for_sneak","sheathe",0.16)
     end
     if obs.drawn~=false or s.eligible==nil or s.sight_match==nil then return result(false,"eligibility_unreadable") end
-    local prompt=s.eligible and s.sight_match and s.behind~=false
+    -- At the root of the large Rey Dau in c72561, the root-plane flag was
+    -- false although the hunter was behind the moving head and the game
+    -- explicitly offered a sneak on the matching UID. Keep both native gates.
+    local head_rear=s.behind==false and obs.target_profile=="rey_dau" and obs.target_legendary==2
+        and finite(s.uid) and s.uid>=0 and obs.distance>=0 and obs.distance<=3
+        and finite(obs.head_distance) and obs.head_distance>0 and obs.head_distance<=5
+        and finite(obs.head_facing_player_deg) and obs.head_facing_player_deg>=130
+        and obs.head_facing_player_deg<=180 and finite(obs.head_age) and obs.head_age>=0
+        and obs.head_age<=0.15 and now-s.at<=0.15
+    local prompt=s.eligible==true and s.sight_match==true and (s.behind~=false or head_rear)
     if prompt then self.saw_foot_prompt=true end
     if self.saw_foot_prompt and s.eligible==false then return stop("sneak_eligibility_lost") end
     if prompt and obs.move_action_enabled==true then
         self.sent_at=now
         r.at,r.uid,r.attempts=now,s.uid,1
+        r.prompt_geometry=head_rear and "king_rey_close_head_rear" or (s.behind and "rear" or "native_only")
         return press("use_confirmed_sneak","sneak_attack",0.09)
     end
     if obs.move_action_enabled~=true then return result(true,"wait_for_opening_movement") end

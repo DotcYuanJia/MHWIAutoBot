@@ -7,6 +7,9 @@ local entries = {
     {name="demondrug", symbol="ITEM_0194", limit=5},
     {name="mega_potion", symbol="ITEM_0001", limit=10},
     {name="max_potion", symbol="ITEM_0003", limit=2},
+    {name="ancient_potion", symbol="ITEM_0004", limit=1},
+    {name="dust_of_life", symbol="ITEM_0204", limit=2},
+    {name="lifepowder", symbol="ITEM_0010", limit=3},
     {name="might_seed", symbol="ITEM_0152", limit=10},
     {name="demon_powder", symbol="ITEM_0202", limit=3},
     {name="mega_barrel_bomb", symbol="ITEM_0223", limit=2},
@@ -18,6 +21,11 @@ local fill_one, fill_max, capacity, nullable_count
 local nullable_name = "System.Nullable`1<System.Int16>"
 local missing_names = {"max_potion", "might_seed", "demon_powder"}
 local optional_barrels = {"mega_barrel_bomb","large_barrel_bomb"}
+-- The last use removes the stack. d01940 had 9,978 mega potions in
+-- the box and zero in the pouch after bulk restock. Recreate only
+-- through the ordinary free-slot transfer before another 600100 run.
+local king_supplies = {"ancient_potion","dust_of_life","mega_potion","lifepowder","potion",
+    "mega_barrel_bomb","large_barrel_bomb"}
 local job, requested_at, hook_ready
 
 local function enum(t, name)
@@ -230,8 +238,8 @@ local function empty_transfer(now)
             job.single = nil
         end
     end
-    while job.missing_index <= #missing_names+#optional_barrels do
-        local key = missing_names[job.missing_index] or optional_barrels[job.missing_index-#missing_names]
+    while job.missing_index <= #missing_names+#job.optional do
+        local key = missing_names[job.missing_index] or job.optional[job.missing_index-#missing_names]
         job.missing_index = job.missing_index+1
         local item
         for _, entry in ipairs(entries) do
@@ -327,7 +335,7 @@ local function empty_transfer(now)
     end
 end
 
-local function step(session)
+local function step(session, asset)
     assert(type(session) == "string" and session ~= "", "Missing controller session")
     local now = os.clock()
     requested_at = now
@@ -335,6 +343,7 @@ local function step(session)
         local tracked, scope = catalog()
         job = {session=session, phase="menu", start=now, tracked=tracked, report={before=snapshot(tracked),
             scope=scope, verification="matched box/pouch changes against each registered stack deficit"}}
+        job.optional = asset=="600100" and king_supplies or optional_barrels
         local hooked, reason = pcall(watch_menu)
         if not hooked then job.report.menu_probe_error = tostring(reason) end
     end
@@ -421,8 +430,8 @@ local function step(session)
     return job.phase, report
 end
 
-function Supply.step(session)
-    local ok, phase, report, intent = pcall(step, session)
+function Supply.step(session, asset)
+    local ok, phase, report, intent = pcall(step, session, asset)
     if ok then return phase, report, intent end
     if job then
         job.phase = "blocked"

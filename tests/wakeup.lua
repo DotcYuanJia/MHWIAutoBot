@@ -138,3 +138,31 @@ s.player_position.x=w.run.spacing
 assert(w:step(s,11,"cIdle").action=="attack")
 assert(not w:step(s,18,"cSpiritVerticalSlash2") and w.run.done,"only one retry while still asleep")
 print("Sleep: loop, independent head, owned barrel identity, spacing, chain, early wake, timeout passed")
+-- 0c9c62: the 9 m waypoint was across the neck and the straight
+-- approach ran in place until timeout.
+w,s=start()
+s.inventory={}
+s.target_anatomy="rey_dau"
+s.player_position={x=-5,y=0,z=.2}
+s.head_bearing_deg=-2.29
+local around=w:step(s,.21,"cIdle")
+assert(w.run.skirt=="out" and around.action=="strafe" and around.direction~="forward")
+s.player_position={x=-5,y=0,z=5.5}
+w:step(s,.67,"cRun")
+assert(w.run.skirt=="around")
+s.player_position={x=2.2,y=0,z=5}
+w:step(s,1.2,"cRun")
+assert(w.run.skirt=="clear")
+-- Change only the wake line on a steep approach, without asking
+-- for another barrel or swinging through a known near-side barrel.
+w,s=start()
+s.inventory={}
+s.player_position={x=9,y=0,z=0}
+s.head_height=-1.77
+s.barrel_entities={{uid=42,position={x=-1,z=.1}}}
+w.run.confirmed=1
+assert(not w:step(s,.2,"cIdle"))
+assert(not w:step(s,.7,"cIdle"))
+assert(w.run.alternate and w.run.line.adjusted and not w.run.done)
+assert(w:step(s,.9,"cIdle").action=="strafe")
+print("Sleep: around the neck and one barrel-safe slope adjustment passed")

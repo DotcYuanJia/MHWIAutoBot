@@ -167,10 +167,20 @@ class Executor:
             return self.foreground() and self._turn(degrees)
         if action == "offset":
             keys = ("lmb", "rmb")
+        elif action=="secondary" and intent.get("leap") is True:
+            keys=("w","rmb") if intent.get("forward") is True else ("rmb",)
         elif action == "focus_strike":
             keys = ("shift",) if intent.get("focus_active") is True else ("alt", "shift")
         elif action == "tackle":
-            if "lmb" in self.held:
+            source = intent.get("tackle_source")
+            if source in ("roll_tackle", "side_tackle"):
+                # The same Great Sword action has separate keyboard routes
+                # after a drawn roll, a side slash and an active charge.
+                keys = ("lmb",) if source == "roll_tackle" else ("rmb",)
+            elif source is not None:
+                self.release()
+                return False
+            elif "lmb" in self.held:
                 keys = ("lmb", "rmb")
             elif intent.get("confirmed_charge") is True:
                 keys = ("rmb",)
@@ -186,7 +196,7 @@ class Executor:
                 self.release()
                 return False
             if action == "dodge":
-                keys += ("space",)
+                keys += ("shift", "space") if intent.get("dive") is True else ("space",)
             elif intent.get("exit_focus") is True:
                 keys += ("alt",)
             elif action == "sprint" or intent.get("sprint") is True:
@@ -240,7 +250,7 @@ class Executor:
                     return False
                 degrees = max(-18.0, min(18.0, _number(intent["steer_degrees"], 0)))
                 self._turn(degrees)
-            if action == "tackle" and "lmb" in self.held:
+            if action == "tackle" and "lmb" in self.held and "rmb" in self.held:
                 self.held["lmb"] = min(end, time.monotonic() + 0.055)
             if tap_item:
                 self.held["e"] = min(end, time.monotonic() + 0.085)

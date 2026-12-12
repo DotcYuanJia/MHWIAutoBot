@@ -8,6 +8,9 @@ local Loot = require("orange.loot")
 local Flash = require("orange.flash")
 local Barrels = require("orange.barrels")
 local Wake = require("orange.wakeup")
+local OfflineNotice = require("orange.offline_notice")
+local Edge = require("orange.sharpness")
+local notice = {}
 local M = {supports_restock = true, quest_protocol = 1}
 local requested_operation, selector, goal
 local session, policy, terminal, sent_at, next_menu, joined, outcome, settled
@@ -16,8 +19,8 @@ local camp_note, supply_report, supply_done, pending_use, last_use, result_info
 local encounter, target_key, arrived_at, pursuing_at, observed_at
 local loot, loot_report, missing_at, reward_since
 local flash
-local camp_meal
-local paused_at, transition_at
+local camp_meal, opening_seed
+local paused_at, transition_at, result_page_at
 local barrel_sample
 local barrel_selection
 local function cancel_barrel(reason)
@@ -27,7 +30,7 @@ local function cancel_barrel(reason)
     end
 end
 local function observe_barrels(now)
-    if not Wake.sleeping(obs) or obs.motion_bank_id~=4 or obs.motion_id~=40 then
+    if not Wake.sleeping(obs) or not Wake.loop(obs) then
         barrel_sample=nil
         return
     end
@@ -73,7 +76,7 @@ local function barrel_input(now,intent)
     local allowed=wake and wake.stage=="verify" and not wake.done and wake.stable and wake.uid==job.uid
         and obs.target_unique_index==job.uid and obs.target_found==true and obs.playing==true
         and goal.enemy_id~=nil and obs.target_id==goal.enemy_id and obs.target_proof and
-        obs.quest_id==goal.mission_id and Wake.sleeping(obs) and obs.motion_bank_id==4 and obs.motion_id==40
+        obs.quest_id==goal.mission_id and Wake.sleeping(obs) and Wake.loop(obs)
         and wake.baseline~=nil and obs.hit_count==wake.baseline and wake.hp and obs.target_hp and obs.target_hp>=wake.hp-.1
         and obs.mounted==false and obs.drawn==false and obs.damage_action==false and not obs.prone
         and obs.move_action_enabled==true and barrel_idle[hunter] and not pending_use
@@ -171,6 +174,9 @@ local function verify_use(now)
             elapsed=now-job.at, at=job.at, path=job.path,
             primary=job.primary, start_action=job.hunter_action, end_action=obs.hunter_action_name,
             mounted=job.mounted, distance_m=distance}
+        if not interrupted and obs.target_profile=="rey_dau" and policy and policy.powder_receipt then
+            policy:powder_receipt(job,left,consumed)
+        end
         pending_use = nil
     end
 end
@@ -179,33 +185,38 @@ local function meal_input(now)
     -- Only select it at the initial safe spawn. The hunt never waits on the
     -- item bar after contact, even if combat begins during selection.
     local job = camp_meal
+    local name = job.name
+    local seed = name == "might_seed"
     if encounter > 0 or obs.in_combat ~= false or obs.mounted ~= false or obs.drawn ~= false
         or not obs.distance or obs.distance < 45 or obs.damage_action or now >= job.deadline
-        or not obs.max_health or obs.max_health >= 150 or ((obs.inventory or {}).well_done_steak or 0) < 1 then
+        or ((obs.inventory or {})[name] or 0) < 1
+        or (not seed and (not obs.max_health or obs.max_health >= 150))
+        or (seed and ((obs.buffs or {}).seed~=0 or obs.move_action_enabled~=true
+            or obs.hunter_action_name~="app.PlayerCommonAction.cIdle")) then
         camp_meal = nil
         return nil
     end
     if now < job.next_read then return state("travel", "Reading camp item selection") end
-    local ok, selected, wanted, usable = pcall(Items.cursor, "well_done_steak")
+    local ok, selected, wanted, usable = pcall(Items.cursor, name)
     if not ok or not selected or not wanted then
         camp_meal = nil
         return nil
     end
     if selected ~= wanted then
         job.next_read, job.matched = now + .20, false
-        return state("travel", "Select steak before leaving camp", {action="next_item"})
+        return state("travel", "Select " .. name .. " before leaving camp", {action="next_item"})
     end
-    if not job.matched or not usable then
-        job.matched, job.next_read = true, now + .09
+    if not job.matched or usable~=true then
+        job.matched, job.next_read = usable==true, now + .09
         return state("travel", "Confirming camp meal selection")
     end
     camp_meal = nil
-    local task = {name="well_done_steak", at=now, path="camp_selected", primary="use_item",
+    local task = {name=name, at=now, path="camp_selected", primary="use_item",
         hp=obs.health, max_health=obs.max_health, mounted=false, position=obs.player_position,
-        hunter_action=obs.hunter_action_name, count=obs.inventory.well_done_steak}
+        hunter_action=obs.hunter_action_name, count=obs.inventory[name], timer=seed and obs.buffs.seed or nil}
     pending_use = task
     policy:item_dispatched(task.name, now)
-    local out = state("travel", "Eat selected steak at camp", {action="use_selected", item=task.name})
+    local out = state("travel", "Use selected " .. name .. " at camp", {action="use_selected", item=name})
     out.item_request = {name=task.name, at=now, path=task.path, accepted=true, primary=task.primary}
     return out
 end
@@ -222,7 +233,7 @@ local function combat_input(now, intent, detail)
         return state(phase,"Barrel use requires a live sleep placement request",not stationary and intent or nil)
     end
     if name == "well_done_steak" then
-        camp_meal = {deadline=now+7, next_read=now}
+        camp_meal = {name=name, deadline=now+7, next_read=now}
         return meal_input(now) or state(phase, "Continuing to target")
     end
 
@@ -230,6 +241,7 @@ local function combat_input(now, intent, detail)
     -- feedback. An attack, guard or dodge never enters the item path.
     local out = state(phase, detail, not stationary and intent or nil)
     if pending_use then return out end
+    if name=="whetstone" then return out end -- only Edge.selection may issue E
     local ok, message, evidence = Items.quick_use(name)
     local path = evidence and evidence.route
     out.item_request = {name=name, accepted=ok, path=path, detail=message, evidence=evidence, at=now, primary=primary,
@@ -262,9 +274,10 @@ local function menu(now, action, reason)
     next_menu = now + 0.85
     return state("menu", reason, {action=action})
 end
-local function idle(now)
+local function idle(now,cmd)
     cancel_barrel("Controller paused")
     camp_meal = nil
+    if joined then opening_seed=false end
     paused_at = paused_at or now
     Supply.stop()
     if now >= sample_time then
@@ -275,11 +288,27 @@ local function idle(now)
             local ok, offline = pcall(Q.offline)
             if ok then obs.offline = offline end
         end
+        -- A focus change during the return loading screen should not
+        -- strand a completed controller. This path never sends input.
+        if cmd and session==cmd.session and joined and not terminal and settled and result_info and goal
+            and result_info.mission_id==goal.mission_id and obs.player_ready and not obs.loading
+            and obs.offline==true and obs.playing==false and not obs.result then
+            local ok,closed=pcall(function()
+                return sdk.get_managed_singleton("app.MissionManager"):call("get_IsActiveQuest")==false
+                    and sdk.get_managed_singleton("app.GUIManager"):call("isQuestResultFlowActive")==false
+            end)
+            if ok and closed then
+                if outcome=="success" and loot and loot:settled() then
+                    return finish("complete","Verified closed quest and rewards after return")
+                end
+                if outcome=="failed" then return finish("failed","The game reported quest failure") end
+            end
+        end
     end
     return state("idle", "Waiting for the local controller")
 end
 function M.tick(now, enabled, cmd)
-    if not enabled then return idle(now) end
+    if not enabled then return idle(now,cmd) end
     if paused_at then
         if session == cmd.session then
             if reward_since then reward_since = reward_since + now - paused_at end
@@ -288,23 +317,28 @@ function M.tick(now, enabled, cmd)
             next_sample = 0
             if policy then
                 -- The foreground worker has lifted all held buttons.
+                if policy.invalidate then policy:invalidate() end
                 policy.charge_until, policy.tackle_setup, policy.offset_cast, policy.guard_until = nil, nil, nil, nil
+                policy.expected_defense,policy.combo_request,policy.early_roll=nil,nil,nil
+                policy.lane,policy.escape_step,policy.ride_lane=nil,nil,nil
                 if policy.wake then policy.wake.run=nil end
             end
         end
         paused_at = nil
     end
     if session ~= cmd.session then
+        notice = {}
         cancel_barrel("Controller session changed")
         session, sent_at, joined, outcome, settled, terminal = cmd.session, nil, false, nil, false, nil
         requested_operation, selector, goal = cmd.operation or "hunt", cmd.quest, nil
-        transition_at = nil
-        camp_meal = nil
+        transition_at,result_page_at = nil,nil
+        camp_meal, opening_seed = nil, false
         camp_note, supply_report, supply_done, pending_use, last_use, result_info = nil, nil, false, nil, nil, nil
         encounter, target_key, arrived_at, pursuing_at = 0, nil, nil, nil
         loot, loot_report, missing_at, reward_since, observed_at = nil, nil, nil, nil, nil
         policy, next_menu, next_sample = Combat.new(cmd.config or {}), 0, 0
-        if requested_operation == "hunt" or requested_operation == "check" or requested_operation == "drill" then
+        if requested_operation == "hunt" or requested_operation == "check" or requested_operation == "drill"
+            or requested_operation=="shadow" then
             Hits.reset()
             local selected, reason = Q.resolve(selector)
             if not selected then return finish("blocked", reason) end
@@ -324,10 +358,39 @@ function M.tick(now, enabled, cmd)
     if (cmd.operation or "hunt") ~= requested_operation or cmd.quest ~= selector then
         return finish("blocked", "Controller operation or quest changed during the same session")
     end
+    if requested_operation=="shadow" then
+        -- A separate, read-only branch. Never pass a recommendation to
+        -- combat_input, native item, mission or reward requests.
+        if not Q.offline() then return finish("blocked","Offline mode required") end
+        obs=Sensors.sample(true,goal)
+        observed_at=now
+        if obs.loading then return state("loading","Waiting for observation") end
+        if not obs.playing then
+            if joined then return finish("complete","Observation ended") end
+            return state("waiting","Waiting for manually started quest")
+        end
+        if obs.quest_id~=goal.mission_id then return finish("blocked","A different quest is active") end
+        joined=true
+        if not obs.player_ready or not obs.target_found or obs.ending or obs.result then
+            if policy.invalidate then policy:invalidate() end
+            return state("waiting","No current opportunity to observe")
+        end
+        Hits.observe(obs)
+        observe_encounter(now,obs)
+        obs.arena,obs.encounter_active=goal.stage_symbol=="ST401",arrived_at~=nil
+        local suggestion,why=policy:step(obs,now)
+        local out=state("shadow",why)
+        out.proposed_intent=suggestion
+        return out
+    end
     if requested_operation == "check" then
         obs = Sensors.sample(false)
         if obs.loading or not obs.player_ready then return state("waiting", "Waiting for the hunter") end
         if not Q.offline() then return finish("blocked", "Offline mode required") end
+        if selector=="600100" then
+            local ok,ready=pcall(require("orange.rail_sensor").probe)
+            obs.rail_observer_api=ok and ready==true
+        end
         local ok, detail = Q.available(goal)
         return finish(ok and "complete" or "blocked", detail or goal.title)
     end
@@ -342,7 +405,7 @@ function M.tick(now, enabled, cmd)
             or obs.failed == true or obs.success == true then
             return finish("blocked", "Restock requires an idle camp with no accepted quest or results")
         end
-        local phase, report, intent = Supply.step(session)
+        local phase, report, intent = Supply.step(session,selector)
         supply_report = report
         if phase == "waiting" then return state("supply", report.detail or "Checking camp inventory", intent) end
         if phase == "partial" then return finish("blocked", report.detail) end
@@ -378,18 +441,28 @@ function M.tick(now, enabled, cmd)
     end
     if not joined and (obs.ending or obs.result) then return finish("blocked", "A previous quest is ending") end
     if joined then
-        if obs.failed then outcome = "failed" end
+        if obs.failed and outcome~="success" then outcome = "failed" end
         local director = mission:call("get_QuestDirector")
         if obs.success or (director and director:call("isQuestClearShowing")) then outcome = "success" end
         if obs.result or gui:call("isQuestResultFlowActive") then
             settled = true
+            result_page_at=result_page_at or now
             local module = gui:call("getQuestResult")
             local info = module and module:call("get_QuestResult")
             if info and info:call("get_MissionId") == id then
                 local ending = info:call("get_QuestEndType")
                 local enums = sdk.find_type_definition("app.cQuestDirector.QUEST_END_TYPE")
-                if ending == enums:get_field("CLEAR"):get_data(nil) then outcome = "success" end
-                if ending == enums:get_field("FAILED"):get_data(nil) then outcome = "failed" end
+                local result
+                if ending == enums:get_field("CLEAR"):get_data(nil) then result = "success" end
+                if ending == enums:get_field("FAILED"):get_data(nil) then result = "failed" end
+                -- 0c9c62: for 0.41 s the same mission ID still carried
+                -- ab5b83's failed record (1682420 ms). Never operate
+                -- that stale result grid or replace the live verdict.
+                if not result or now-result_page_at<.65 or (outcome and outcome~=result) then
+                    if now-result_page_at>15 then return finish("unconfirmed","Conflicting quest results") end
+                    return state("quest_end","Waiting for this hunt's result record")
+                end
+                outcome=result
                 result_info = {mission_id=id, end_type=ending, clear_time_ms=info:call("get_ClearTime"),
                     members=info:call("get_JoinMemberNum"), weapon_type=info:call("get_MainWeaponType"),
                     failed_type=info:call("get_QuestFailedType")}
@@ -398,7 +471,9 @@ function M.tick(now, enabled, cmd)
                 reward_since = reward_since or now
                 return collect_loot(now)
             end
-            if outcome == "failed" then return menu(now, "confirm", "Closing failed quest summary") end
+            if outcome=="failed" and result_info and result_info.mission_id==id then
+                return menu(now, "confirm", "Closing failed quest summary")
+            end
             return state("quest_end", "Waiting for the game to identify the quest result")
         end
         -- e04d54 reached zero HP, then playing cleared before the success
@@ -426,11 +501,19 @@ function M.tick(now, enabled, cmd)
         observe_encounter(now, obs)
         obs.encounter_active = arrived_at ~= nil
         if obs.weapon_type ~= 0 then return finish("blocked", "Equip the Great Sword for this pilot") end
+        if requested_operation=="hunt" and goal.asset_id=="600100" then
+            local blocked,button=OfflineNotice.step(notice,gui,obs,now)
+            if blocked then
+                if policy.invalidate then policy:invalidate() end
+                return state(button and "menu" or "waiting","Single-choice offline notification",button)
+            end
+        end
         if gui:call("isOpenFullScreenUI") then
             camp_meal = nil
             return state("waiting", "A game menu is open")
         end
         if not obs.target_found then
+            if policy.invalidate then policy:invalidate() end
             camp_meal = nil
             missing_at = missing_at or now
             if arrived_at and now - missing_at < 5 then
@@ -453,9 +536,43 @@ function M.tick(now, enabled, cmd)
             local step = meal_input(now)
             if step then return step end
         end
+        local safe_spawn = encounter==0 and obs.in_combat==false and obs.mounted==false
+            and obs.drawn==false and not obs.damage_action and obs.distance and obs.distance>=45
+        if opening_seed then
+            if not safe_spawn or (obs.buffs and obs.buffs.seed and obs.buffs.seed>0) then
+                opening_seed=false
+            elseif not pending_use and obs.move_action_enabled==true
+                and obs.hunter_action_name=="app.PlayerCommonAction.cIdle" then
+                local bag=obs.inventory or {}
+                -- Let the combat policy do its existing steak preparation first.
+                local wants_meal=obs.max_health and obs.max_health<150 and (bag.well_done_steak or 0)>0
+                    and not policy.meal_attempted
+                    and not (cmd.config and cmd.config.items and cmd.config.items.well_done_steak==false)
+                if not wants_meal then
+                    opening_seed=false
+                    if (obs.buffs or {}).seed==0 and (bag.might_seed or 0)>0 then
+                        camp_meal={name="might_seed",deadline=now+7,next_read=now}
+                        local step=meal_input(now)
+                        if step then return step end
+                    end
+                end
+            end
+        end
+        if safe_spawn and pending_use and pending_use.name=="might_seed" and pending_use.path=="camp_selected" then
+            return state("travel","Waiting for the opening seed to take effect")
+        end
         obs.item_pending = pending_use ~= nil
         obs.pending_item_name = pending_use and pending_use.name
         local intent, detail = policy:step(obs, now)
+        local selecting,key,stage=Edge.selection(policy,obs,now,Items.cursor,intent,detail)
+        if selecting then
+            local result=state("travel","Mounted whetstone "..(stage or "selection"),key)
+            if stage=="use" then
+                result.item_request={name="whetstone",at=now,path="mounted_selected",primary="use_selected",
+                    mode="mounted",mounted=true,hunter_action=obs.hunter_action_name}
+            end
+            return result
+        end
         local placing=barrel_input(now,intent)
         if placing then return placing end
         if goal.enemy_symbol == "EM0002_00_0" then
@@ -479,7 +596,7 @@ function M.tick(now, enabled, cmd)
         return state("departing", "Waiting for quest " .. goal.asset_id .. " to start")
     end
     if not supply_done then
-        local phase, report, intent = Supply.step(session)
+        local phase, report, intent = Supply.step(session,goal.asset_id)
         supply_report = report
         if phase == "waiting" then return state("supply", report.detail or "Checking pouch before departure", intent) end
         if phase == "blocked" then return finish("blocked", report.detail) end
@@ -494,6 +611,8 @@ function M.tick(now, enabled, cmd)
     if not ready then return finish("blocked", detail) end
     sent_at = now
     camp_note = Q.depart(goal, requested_operation)
+    opening_seed = goal.asset_id=="600100" and requested_operation=="hunt"
+        and not (cmd.config and cmd.config.items and cmd.config.items.might_seed==false)
     return state("departing", tostring(detail) .. " / " .. camp_note)
 end
 return M

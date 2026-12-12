@@ -5,6 +5,9 @@ local symbols = {
     potion = "ITEM_0000",
     mega_potion = "ITEM_0001",
     max_potion = "ITEM_0003",
+    ancient_potion = "ITEM_0004",
+    lifepowder = "ITEM_0010",
+    dust_of_life = "ITEM_0204",
     well_done_steak = "ITEM_0007",
     might_seed = "ITEM_0152",
     demondrug = "ITEM_0194",
@@ -105,7 +108,13 @@ end
 -- The regular item bar can be read after each mouse wheel detent. This also
 -- respects the user's pouch order and never assumes a numbered shortcut.
 function Items.cursor(name)
-    if not symbols[name] or not bind() then return nil end
+    local wanted
+    if name=="whetstone" then
+        local def=sdk.find_type_definition("app.ItemDef.ID")
+        local field=def and def:get_field("ITEM_0019")
+        wanted=field and field:get_data(nil)
+    elseif symbols[name] and bind() then wanted=ids[name] end
+    if type(wanted)~="number" then return nil end
     local gui = sdk.get_managed_singleton("app.GUIManager")
     local index = sdk.find_type_definition("app.GUIID.ID"):get_field("UI020006"):get_data(nil)
     local bar = gui and gui:call("getGUI", index)
@@ -134,7 +143,7 @@ function Items.cursor(name)
     if selected == nil then selected = bar:get_field("<SelectedItemId>k__BackingField") end
     local player = hunter()
     if type(selected) ~= "number" or not player then return nil end
-    return selected, ids[name], player:call("canUseItem(app.ItemDef.ID)", ids[name])
+    return selected, wanted, player:call("canUseItem(app.ItemDef.ID)",wanted)
 end
 
 return Items

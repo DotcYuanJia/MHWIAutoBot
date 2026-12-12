@@ -1,7 +1,9 @@
 -- Ordinary item request. A void return confirms dispatch; the game can still
 -- interrupt the use, so the caller separately observes the actual effect.
 local ids = {ITEM_0000=1, ITEM_0001=2, ITEM_0003=4, ITEM_0007=8, ITEM_0152=125,
-    ITEM_0194=167, ITEM_0196=169, ITEM_0202=175, ITEM_0223=196, ITEM_0013=14}
+    ITEM_0019=20,
+    ITEM_0194=167, ITEM_0196=169, ITEM_0202=175, ITEM_0223=196, ITEM_0013=14,
+    ITEM_0004=5, ITEM_0010=11, ITEM_0204=177}
 local stock, usable, has_hunter, has_gui = 3, true, true, true
 local issued, counts, inspected_types = {}, 0, 0
 local throw = false
@@ -61,4 +63,8 @@ assert(not items.quick_use("large_barrel_bomb"))
 drawn=false
 assert(items.quick_use("mega_barrel_bomb") and issued[#issued]==196)
 assert(items.quick_use("large_barrel_bomb") and issued[#issued]==14)
+for name,id in pairs({ancient_potion=5,dust_of_life=177,lifepowder=11}) do
+    local ok,_,evidence=items.quick_use(name)
+    assert(ok and evidence.item_id==id and issued[#issued]==id and evidence.before==stock)
+end
 print("Native single-dispatch item identity, telemetry, stock, action and exception gates passed")

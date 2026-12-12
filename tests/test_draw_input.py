@@ -6,6 +6,18 @@ from orange_input import Executor
 
 
 class DrawInput(unittest.TestCase):
+    def test_leap_is_forward_and_secondary_only(self):
+        self.ctrl.apply({"action":"secondary","leap":True,"forward":True})
+        self.assertEqual(self.events,[("w",True),("rmb",True)])
+        self.ctrl.release()
+
+    def test_explicit_sheathed_dive_keeps_sprint_until_space(self):
+        self.ctrl.apply({"action":"strafe","direction":"back","sprint":True})
+        self.ctrl.apply({"action":"dodge","direction":"back","dive":True})
+        self.assertEqual(self.events,[("s",True),("shift",True),("space",True)])
+        self.ctrl.release()
+        self.assertFalse(self.ctrl.held)
+
     def setUp(self):
         self.ctrl = Executor.__new__(Executor)
         self.ctrl.held, self.ctrl._action = {}, None
@@ -19,6 +31,15 @@ class DrawInput(unittest.TestCase):
         self.assertEqual(self.events[-1], ("f", True))
         self.assertEqual(set(self.ctrl.held), {"f"})
         self.ctrl.release()
+
+    def test_tackle_button_depends_on_confirmed_route(self):
+        for source, key in (("roll_tackle", "lmb"), ("side_tackle", "rmb")):
+            self.assertTrue(self.ctrl.apply({"action": "dodge", "direction": "left"}))
+            self.assertTrue(self.ctrl.apply({"action": "tackle", "tackle_source": source}))
+            self.assertEqual(set(self.ctrl.held), {key})
+            self.ctrl.release()
+        self.assertFalse(self.ctrl.apply({"action": "tackle", "tackle_source": "unknown"}))
+        self.assertFalse(self.ctrl.held)
 
     def test_sprint_into_slash(self):
         self.ctrl.apply({"action": "approach", "sprint": True, "duration": 1})

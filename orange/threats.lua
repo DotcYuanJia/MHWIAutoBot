@@ -10,61 +10,11 @@ local function call(object, name, ...)
     if ok then return value end
 end
 
-local function distance(p, a, b, radius, kind, cylinder)
-    if not a or not b or type(radius) ~= "number" or radius < 0 then return end
-    local dx, dy, dz = b.x-a.x, b.y-a.y, b.z-a.z
-    local px, py, pz = p.x-a.x, p.y+1-a.y, p.z-a.z
-    local len = dx*dx + dy*dy + dz*dz
-    local projection = len > 0 and (px*dx + py*dy + pz*dz)/len or 0
-    local u = math.min(1, math.max(0,projection))
-    local x, y, z = px-u*dx, py-u*dy, pz-u*dz
-    local length = math.sqrt(x*x+y*y+z*z)
-    local clearance = math.max(0,length-radius)
-    -- A penetrating shape has no unique closest outside contact, and the
-    -- bounding capsule's end caps are not the cylinder's physical surface.
-    if clearance<=0.05 or (cylinder and (len<0.001 or projection<=0 or projection>=1)) then return clearance,kind end
-    return clearance,kind,-x*clearance/length,-z*clearance/length
-end
-
-local function shape_distance(shape, p)
-    if not shape then return end
-    local name = shape:get_type_definition():get_full_name()
-    if name == "via.physics.SphereShape" or name == "via.physics.ContinuousSphereShape" then
-        local sphere = name == "via.physics.SphereShape" and shape or call(shape, "get_Sphere")
-        local center = call(sphere, "get_Center")
-        return distance(p, center, center, call(sphere, "get_Radius"),name)
-    end
-    if name == "via.physics.ContinuousCapsuleShape" then
-        local capsule = call(shape, "get_Capsule")
-        return distance(p, call(capsule, "get_StartPosition"), call(capsule, "get_EndPosition"),
-                        call(capsule, "get_Radius"),name)
-    end
-    if name == "via.physics.CapsuleShape" or name == "via.physics.CylinderShape" then
-        -- A cylinder uses its bounding capsule at the end caps.
-        return distance(p, call(shape, "get_PosA"), call(shape, "get_PosB"),
-                        call(shape, "get_Radius"),name,name=="via.physics.CylinderShape")
-    end
-    if name == "via.physics.BoxShape" then
-        local m, e = call(shape, "get_Coord"), call(shape, "get_Extent")
-        if not m or not e then return end
-        local x, y, z = p.x-m[3].x, p.y+1-m[3].y, p.z-m[3].z
-        local function outside(i, extent)
-            local axis = m[i]
-            local v=x*axis.x+y*axis.y+z*axis.z
-            return v-math.max(-extent,math.min(extent,v))
-        end
-        local a, b, c = outside(0,e.x), outside(1,e.y), outside(2,e.z)
-        local d=math.sqrt(a*a+b*b+c*c)
-        if d<=0.05 then return d,name end
-        local function dot(u,v)return u.x*v.x+u.y*v.y+u.z*v.z end
-        for i=0,2 do
-            if math.abs(dot(m[i],m[i])-1)>0.02 then return d,name end
-            for j=i+1,2 do if math.abs(dot(m[i],m[j]))>0.02 then return d,name end end
-        end
-        return d,name,-(a*m[0].x+b*m[1].x+c*m[2].x),-(a*m[0].z+b*m[1].z+c*m[2].z)
-    end
-    return nil, name
-end
+local Reader=require("orange.hit_reader")
+local Preview=require("orange.hit_preview")
+local Forecast=require("orange.hit_forecast")
+local MAX_PER_REQUEST,MAX_PER_FRAME=256,384
+local feedback_ready,feedback_error
 
 local function activated(args)
     local w = watch
@@ -74,6 +24,7 @@ local function activated(args)
     local res = sdk.to_int64(args[4]) & 0xffffffff
     local req = sdk.to_int64(args[5]) & 0xffffffff
     local key = (res << 32) | req
+    w.serial=w.serial+1
     local pair = w.pairs[key]
     if (sdk.to_int64(args[3]) & 1) == 0 then
         -- Finish the final physics read before retiring the pair.
@@ -90,11 +41,15 @@ local function activated(args)
         w.pairs[key], w.size = pair, w.size+1
     end
     pair.rsc, pair.at, pair.off, pair.seen_on = rsc, now, false, false
+    pair.activation=w.events
 end
 
 local function inspect_pair(pair, w, frame)
     local n = call(pair.rsc, "getNumCollidables", pair.resource, pair.request)
-    if type(n) ~= "number" or n<0 or n>64 then frame.incomplete=true; return end
+    if type(n)~="number" or n<0 or n>MAX_PER_REQUEST or n%1~=0 or frame.candidates+n>MAX_PER_FRAME then
+        frame.incomplete=true
+        return
+    end
     local live = false
     for i=0,n-1 do
         local col = call(pair.rsc,"getCollidable",pair.resource,pair.request,i)
@@ -107,7 +62,17 @@ local function inspect_pair(pair, w, frame)
             if enabled then
                 live, pair.seen_on = true, true
                 frame.active = frame.active+1
-                local ok,d,kind,dx,dz = pcall(shape_distance,call(col,"get_TransformedShape"),frame.origin or w.position)
+                local ok,s,kind=pcall(Reader.shape,call(col,"get_TransformedShape"))
+                local d,dx,dz
+                if ok and s then
+                    s.resource,s.request,s.index,s.activation=pair.resource,pair.request,i,pair.activation
+                    s.key=pair.activation*MAX_PER_REQUEST+i
+                    if col.get_address then s.address=col:get_address() end
+                    frame.shapes[#frame.shapes+1]=s
+                    d,dx,dz=Reader.legacy(s,frame.origin or w.position)
+                else
+                    frame.unknown_kind=ok and kind or tostring(s)
+                end
                 local angle
                 if ok and frame.forward and dx and dz and dx*dx+dz*dz>=0.01 then
                     local f=frame.forward
@@ -119,6 +84,7 @@ local function inspect_pair(pair, w, frame)
                 elseif ok and d and (not frame.distance or d<frame.distance-0.05) then frame.ambiguous=false end
                 if ok and d and (not frame.distance or d<frame.distance) then
                     frame.distance,frame.shape,frame.resource,frame.request=d,kind,pair.resource,pair.request
+                    frame.collider,frame.activation=i,pair.activation
                     frame.angle=angle
                 end
             end
@@ -132,14 +98,17 @@ local function physics()
     if not w then return end
     local now = os.clock()
     if now>w.until_time then watch=nil; return end
-    local frame = {at=now, active=0, candidates=0, readable=0}
-    if w.size>0 and w.hunter_transform then
+    local frame = {at=now,active=0,candidates=0,readable=0,shapes={},serial=w.serial,radius_scale=w.radius_scale}
+    if (w.size>0 or w.hint or w.fields) and w.hunter_transform then
         -- One read for all pending shapes, after physics, independent of
         -- camera motion. Matrix origin and +Z are from the same hunter pose.
         local matrix=call(w.hunter_transform,"get_WorldMatrix")
         if matrix then
             local f,p=matrix[2],matrix[3]
-            if p and f and f.x*f.x+f.z*f.z>=0.001 then frame.origin,frame.forward=p,f end
+            if p and f and f.x*f.x+f.z*f.z>=0.001 then
+                frame.origin={x=p.x,y=p.y,z=p.z}
+                frame.forward={x=f.x,z=f.z}
+            end
         end
     end
     for key,pair in pairs(w.pairs) do
@@ -148,11 +117,38 @@ local function physics()
             w.pairs[key],w.size=nil,w.size-1
         end
     end
+    if w.hint then
+        local ok,err=pcall(Preview.observe,w,frame)
+        if not ok then w.preview_error=tostring(err) end
+    end
+    if #frame.shapes>0 or w.fields then
+        local ok,err=pcall(Reader.hunter,w,frame)
+        if not ok then frame.incomplete=true;w.hunter_error=tostring(err) end
+    end
+    Forecast.track(frame,w.frame)
+    if frame.cross then
+        w.last_cross={at=now+frame.cross.t,request=frame.cross.request,index=frame.cross.index,
+            part=frame.cross.part,gap=frame.cross.gap,activation=frame.cross.activation}
+    end
     if frame.active>0 then
         w.active_frames=w.active_frames+1
         w.recent=frame
     end
+    frame.cost_ms=(os.clock()-now)*1000
     w.frame=frame
+end
+
+local function feedback()
+    local t=sdk.find_type_definition("app.HunterCharacter")
+    local m=t and t:get_method("evHit_Damage(app.HitInfo)")
+    if not m then return false,"damage_callback_missing" end
+    sdk.hook(m,function(args)
+        if watch then
+            local ok,e=pcall(Reader.contact,watch,args)
+            if not ok and watch then watch.feedback_error=tostring(e) end
+        end
+    end,function(retval)return retval end)
+    return true
 end
 
 local function install()
@@ -161,6 +157,9 @@ local function install()
         "System.Nullable`1<System.Boolean>, app.Hit.HIT_ID_GROUP, System.Nullable`1<System.Single>, System.Nullable`1<System.Single>)"
     local method=t and t:get_method(signature)
     if not method then return false,"activation_overload_unavailable" end
+    local ok,result,detail=pcall(feedback)
+    feedback_ready=ok and result==true
+    if not feedback_ready then feedback_error=ok and detail or tostring(result) end
     -- The observer never changes arguments or skips the original. Match the
     -- exact overload used by kmy0/MHWildsHitboxViewer (5d427ce).
     sdk.hook(method,function(args)
@@ -176,7 +175,8 @@ local function install()
     return true
 end
 
-function Threats.sample(enemy, obs, now, hunter_transform)
+function Threats.reset() watch=nil end
+function Threats.sample(enemy, obs, now, hunter_transform,hunter)
     if installed==nil then
         local ok,result,detail=pcall(install)
         installed=ok and result==true
@@ -192,22 +192,57 @@ function Threats.sample(enemy, obs, now, hunter_transform)
         return
     end
     local addr=sw:get_address()
-    if not watch or watch.owner~=obs.target_object_address or watch.switcher~=addr or now>watch.until_time then
-        watch={owner=obs.target_object_address,switcher=addr,pairs={},size=0,events=0,active_frames=0,dropped=0}
+    if not watch or watch.owner~=obs.target_object_address or watch.switcher~=addr or now>watch.until_time
+        or watch.uid~=obs.target_unique_index or watch.quest~=obs.quest_id or now<watch.last_at
+        or (hunter and watch.hunter_id and hunter:get_address()~=watch.hunter_id) then
+        watch={owner=obs.target_object_address,switcher=addr,pairs={},size=0,events=0,active_frames=0,dropped=0,
+            uid=obs.target_unique_index,quest=obs.quest_id,serial=0}
     end
     local w=watch
-    w.hunter_transform=hunter_transform
+    w.hunter_transform,w.last_at=hunter_transform,now
     w.position,w.until_time=obs.player_position,now+LEASE
+    w.hint,w.root=Preview.hint(obs,now),obs.target_position
+    w.fields=(obs.ground_uid==w.uid and obs.ground_events~=nil or obs.rail_events~=nil or obs.beam_uid==w.uid and obs.beam_events~=nil)
+        and not obs.mounted and not obs.damage_action
+    if w.hint and not w.enemy_transform then w.enemy_transform=call(call(enemy,"get_GameObject"),"get_Transform") end
+    Reader.bind(w,hunter,now)
     local f=w.frame
     local diag={events=w.events,tracked=w.size,active_frames=w.active_frames,last_resource=w.last_resource,
                 last_request=w.last_request,dropped=w.dropped,error=w.physics_error or w.event_error}
     obs.body_attack_diag=diag
+    diag.feedback,diag.feedback_error=feedback_ready,w.feedback_error or feedback_error
+    diag.hunter_error,diag.preview_error=w.hunter_error,w.preview_error
+    if w.receipts then
+        local pending={}
+        for _,e in ipairs(w.receipts) do if now-e.at<=.55 then pending[#pending+1]=e end end
+        if #pending>0 then obs.body_contacts=pending end
+    end
+    if w.last_cross and now-w.last_cross.at<=.22 then obs.body_swept=w.last_cross end
     if not f or now-f.at>RECENT then diag.state="waiting_for_physics"; return end
     diag.candidates,diag.readable=f.candidates,f.readable
+    if w.fields and f.hunter and f.hunter_source=="live" and now>=f.at and now-f.at<=.08 then
+        obs.hurt_pose=Forecast.pose(f)
+    end
+    if f.active>0 or f.preview then
+        local start=os.clock()
+        diag.physics_ms,diag.unknown_kind=f.cost_ms,f.unknown_kind
+        diag.incomplete=f.incomplete or f.unknown_geometry or nil
+        f.serial_changed=f.serial~=w.serial or w.dropped>0 or w.physics_error~=nil or w.event_error~=nil
+        if not f.preview or (w.hint and w.hint.id==f.preview.id and w.hint.request==f.preview.set
+            and math.abs(w.hint.start-f.preview.start)<.15) then
+            local ok,err=pcall(Forecast.predict,f,obs,now,w.hint)
+            if not ok then diag.forecast_error=tostring(err);obs.hit_forecast=nil end
+        end
+        diag.forecast_ms=(os.clock()-start)*1000
+        if w.checked==f.activation then diag.binding=w.comparison end
+    end
     if f.active>0 or (f.readable>0 and not f.incomplete) then
         obs.body_attack_shapes=f.active
         obs.body_attack_distance,obs.body_attack_shape=f.distance,f.shape
         obs.body_attack_resource,obs.body_attack_set=f.resource,f.request
+        obs.body_attack_index,obs.body_attack_activation=f.collider,f.activation
+        obs.body_attack_at,obs.body_attack_age=f.at,now-f.at
+        obs.body_attack_ambiguous=f.ambiguous or f.incomplete or f.unknown_geometry or false
         if f.angle and f.active>0 and not f.ambiguous and not f.incomplete and not f.unknown_geometry and now-f.at<=0.075 then
             obs.body_attack_facing_deg,obs.body_attack_facing_age=f.angle,now-f.at
         end

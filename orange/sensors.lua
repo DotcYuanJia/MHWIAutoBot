@@ -6,7 +6,11 @@ local items = require("orange.items")
 local threats = require("orange.threats")
 local intent_sensor = require("orange.intent_sensor")
 local sneak = require("orange.sneak")
+local rail = require("orange.rail_sensor")
+local exposure = require("orange.exposure")
+local openings
 local cancel_windows = require("orange.cancel_windows")
+local gs_sensor=require("orange.gs_sensor")
 local function enum(name, symbol)
     local t = sdk.find_type_definition(name)
     local f = t and t:get_field(symbol)
@@ -20,6 +24,7 @@ local prone_attr = enum("app.HunterDef.ACTION_ATTR", "PRONE")
 local supine_attr = enum("app.HunterDef.ACTION_ATTR", "SUPINE")
 local smash_land_attr = enum("app.HunterDef.ACTION_ATTR", "SMASH_DAMAGE_LAND")
 local just_guard_attr = enum("app.HunterDef.ACTION_ATTR", "JUST_GUARD")
+local parry_success = enum("app.HunterDef.PARRY_STATE", "SUCCESS")
 local first_target = enum("app.cEmModuleTarget.TARGET_ORDER", "FIRST")
 local player_category = enum("app.TARGET_ACCESS_KEY.CATEGORY", "PLAYER")
 local point_attack = enum("app.HunterDef.AIM_TYPE", "POINT_ATTACK")
@@ -36,6 +41,7 @@ local bound_goal, locked_uid, locked_address
 local projected, project_request
 local inventory_at, inventory = 0, nil
 local aim_at, aim, facing = 0, nil, nil
+local part_set
 local aim_entity
 local access_util = sdk.find_type_definition("app.TargetAccessKeyUtil")
 local key_for = access_util and access_util:get_method("makeTargetAccessKey(app.CharacterBase)")
@@ -116,12 +122,23 @@ local function hunter_data(obs)
         obs.charge_time_rate = number(call(handling, "get_ChargeTimeRate"))
         obs.charge_type = number(call(handling, "get_ChargeType"))
         obs.charge_timer = number(field(handling, "_ChargeTimer"))
+        obs.parry_state = number(call(handling, "get_ParryState"))
+        if parry_success and obs.parry_state then
+            obs.parry_success = obs.parry_state==parry_success
+            if obs.parry_success or (obs.hunter_action_name or ""):find("ParrySlashHit",1,true) then
+                local other=call(handling,"get_ParryTarget")
+                if other then obs.parry_target_address=tostring(other:get_address()) end
+            end
+        end
         if obs.playing == true and obs.drawn == true then
             obs.cancel_pre_dodge = cancel_windows.pre(hunter, "dodge")
             obs.cancel_pre_guard = cancel_windows.pre(hunter, "guard")
         end
     end
     obs.mounted = call(hunter, "get_IsPorterRiding")
+    if obs.drawn==true or (obs.hunter_motion_bank_id==20 and obs.weapon_type==0) then
+        gs_sensor.sample(obs,hunter,false)
+    end
     obs.in_combat = call(hunter, "get_IsCombat")
     local status = call(hunter, "get_HunterStatus")
     local stamina = call(status, "get_Stamina")
@@ -134,6 +151,7 @@ local function hunter_data(obs)
     obs.sharpness = number(call(edge, "get_CurrentValue"))
     obs.sharpness_color = number(call(edge, "get_CurrentType"))
     obs.sharpness_max_color = number(call(edge, "get_MaxKireajiType"))
+    obs.sharpness_full = call(edge,"get_IsMaxKireaji")
     obs.guard_active = call(call(hunter, "get_GuardSafetySpace"), "get_IsGuard")
     obs.move_action_enabled = call(hunter, "checkEnableMoveAction")
     local attr = "isActionAttrCurrentAction(app.HunterDef.ACTION_ATTR)"
@@ -176,6 +194,10 @@ local function hunter_data(obs)
 end
 
 local function clear_target(keep_identity)
+    part_set=nil
+    openings=nil
+    rail.reset()
+    threats.reset()
     intent_sensor.reset()
     sneak.reset_readings()
     cached_info, target_proof = nil, nil
@@ -290,6 +312,7 @@ local function observe_facing(info, em, browser, hunter, root, p, anatomy)
             local along, across = (fx*dx + fz*dz) / length, (fx*dz - fz*dx) / length
             observed.angle = math.deg(math.atan(math.abs(across), along))
             observed.along, observed.offset = along, math.abs(across)
+            observed.signed_offset = across
         end
     end
     if key_for and hunter then
@@ -328,12 +351,15 @@ local sword_committed = {
     ["app.Wp00Action.cSpiritVerticalSlash"]=true, ["app.Wp00Action.cSpiritVerticalSlash2"]=true,
 }
 
-local function aim_point(browser, p, root, transform, head, previous, now, anatomy, hunter_action)
+local function aim_point(browser, p, root, transform, head, previous, now, anatomy, hunter_action,em,enemy,owner)
     local nearest, nearest_distance, nearest_reachable
     local retained, head_point, center_point
-    local function consider(position, kind, index)
+    local points={}
+    local function consider(position, kind, index, alternative)
         local pos = point(position)
         if not pos or geometry(root, pos) > 30 then return end
+        points[#points+1]={position=pos,kind=kind,index=index}
+        if alternative then return end
         local d = geometry(p, pos)
         local height = pos.y - p.y
         local reachable = height >= -1 and height <= 3.7
@@ -349,13 +375,13 @@ local function aim_point(browser, p, root, transform, head, previous, now, anato
     local function pick()
         if nearest then
             local exposed=nearest.kind=="active_head" or nearest.kind=="active_weak_point" or nearest.kind=="open_wound"
-            local committed=anatomy=="rathalos" and sword_committed[hunter_action]
+            local committed=(anatomy=="rathalos" or anatomy=="rey_dau") and sword_committed[hunter_action]
             -- Re-read the moving joint on every sample. Only keep its identity
             -- while the joint is still in the vertically reachable band.
             if not exposed and committed and retained and retained.reachable and retained.distance<=6.5 then
                 nearest=retained
-            elseif not exposed and anatomy=="rathalos" and head_point and head_point.reachable
-                    and head_point.distance<=5 and head_point.distance<=nearest.distance+1.5 then
+            elseif not exposed and (anatomy=="rathalos" or anatomy=="rey_dau") and head_point and head_point.reachable
+                    and head_point.distance<=5 and head_point.distance<=nearest.distance+(anatomy=="rey_dau" and 1.0 or 1.5) then
                 nearest=head_point
             elseif not exposed and anatomy=="rathalos" and nearest.kind=="tail"
                     and center_point and center_point.reachable and center_point.distance<=5
@@ -374,33 +400,21 @@ local function aim_point(browser, p, root, transform, head, previous, now, anato
     end
     -- The sole weak-point definition in em0156_00_param_parts (patch 012)
     -- links to HEAD, GUID ccd93f03-0c35-4992-86dd-c92bb6a603f3.
-    local weak = call(browser, "getActiveWeakPointPos")
-    if weak then
-        pcall(function()
-            for i = 0, math.min(weak:get_size(), 8) - 1 do
-                consider(weak:get_element(i), anatomy=="rey_dau" and "active_head" or "active_weak_point", i)
-            end
-        end)
-    end
-    if raw_wound then
-        local wounds = call(browser, "getScarIndexListFromState", raw_wound)
-        local count = number(call(wounds, "get_Count")) or 0
-        for i = 0, math.min(count, 12) - 1 do
-            local index = number(call(wounds, "get_Item", i))
-            if index then consider(call(browser, "getScarPos", index), "open_wound", index) end
-        end
-    end
-    if nearest_reachable and nearest_distance <= 8 then return pick() end
+    local ok,diag=pcall(exposure.read,em,browser,head,root,raw_wound,anatomy=="rey_dau",consider,enemy,owner)
+    openings=ok and diag or {error=tostring(diag)}
+    -- Keep the baseline selector observable, but collect every supported
+    -- joint before returning. The chosen part is not the monster identity.
+    local early=nearest_reachable and nearest_distance<=8
     if not anatomy then
         if not nearest then consider(call(browser, "get_ModelCenterPos"), "body_center") end
         if not nearest then consider(root, "body_root") end
-        return pick()
+        return pick(),points
     end
     -- Both checked species bind Head, L/R_IndexW2, and L/R_Foot0 in their
     -- own RCOL body sets. Other species use their game-reported points above.
-    consider(head, "head")
-    consider(joint_position(transform, "L_IndexW2"), "left_wing")
-    consider(joint_position(transform, "R_IndexW2"), "right_wing")
+    consider(head, "head",nil,early)
+    consider(joint_position(transform, "L_IndexW2"), "left_wing",nil,early)
+    consider(joint_position(transform, "R_IndexW2"), "right_wing",nil,early)
     -- EM0002_00 Tail request 6 binds Tail0,2,3,4,5,6. Include distal
     -- positions while hovering; the target/root and flight action are unchanged.
     if anatomy=="rathalos" then
@@ -408,27 +422,28 @@ local function aim_point(browser, p, root, transform, head, previous, now, anato
         -- ground in b054e0. At airborne height it must not displace a foot.
         local center=point(call(browser,"get_ModelCenterPos"))
         if center and center.y-p.y>=-1 and center.y-p.y<=3.7 and geometry(p,center)<=5 then
-            consider(center,"body_center")
+            consider(center,"body_center",nil,early)
         end
-        consider(joint_position(transform, "Tail4"), "tail", 4)
-        consider(joint_position(transform, "Tail6"), "tail", 6)
+        consider(joint_position(transform, "Tail4"), "tail", 4,early)
+        consider(joint_position(transform, "Tail6"), "tail", 6,early)
     end
     -- The LegLeft0/LegRight0 hit shapes bind to L_Foot0/R_Foot0 in the
     -- same Rey Dau body collider. Keep accessible head/wing meat first.
-    if not nearest_reachable or nearest_distance > 5 or
-        (previous and (previous.kind == "left_foot" or previous.kind == "right_foot")) then
-        local main, main_d, main_reachable = nearest, nearest_distance, nearest_reachable
-        consider(joint_position(transform, "L_Foot0"), "left_foot")
-        consider(joint_position(transform, "R_Foot0"), "right_foot")
-        if main_reachable and main_d <= 5 then nearest = main end
-    end
-    return pick()
+    local retain_foot=previous and (previous.kind=="left_foot" or previous.kind=="right_foot")
+    local main,main_d,main_reachable=nearest,nearest_distance,nearest_reachable
+    local collect_only=early or (nearest_reachable and nearest_distance<=5 and not retain_foot)
+    consider(joint_position(transform,"L_Foot0"),"left_foot",nil,collect_only)
+    consider(joint_position(transform,"R_Foot0"),"right_foot",nil,collect_only)
+    if main_reachable and main_d<=5 then nearest=main end
+    return pick(),points
 end
 
 local function monster_data(obs, now, hunter, goal, director)
     local info, holder, em, browser, candidate = find_target(now, obs, goal, director)
     obs.target_found = info ~= nil
     if not info then
+        threats.reset()
+        rail.reset()
         intent_sensor.reset()
         obs.target_candidates = candidates
         aim, aim_at, facing = nil, 0, nil
@@ -456,6 +471,8 @@ local function monster_data(obs, now, hunter, goal, director)
         hunter_transform=hunter_bearing(obs, hunter)
     end
     if call(info, "get_CharacterValid") ~= true or not p or not t then
+        threats.reset()
+        rail.reset()
         intent_sensor.reset()
         aim, aim_at, facing = nil, 0, nil
         return
@@ -465,6 +482,7 @@ local function monster_data(obs, now, hunter, goal, director)
         -- The counter is owned by this monster. A rise confirms an activation
         -- on this instance. Use hunter action and hit records to assess attribution.
         obs.target_parry_activated_count = number(call(browser, "get_ParryActivatedCount"))
+        obs.weak_damage_action=call(browser,"get_IsWeakDamageAction")
         if now >= aim_at then
             local ok, angles, transform = pcall(observe_facing, info, em, browser, hunter, t, p, anatomy)
             facing = ok and angles or nil
@@ -473,9 +491,10 @@ local function monster_data(obs, now, hunter, goal, director)
                 facing.airborne,facing.flight_source=read_flight(browser,enemy)
             end
             if obs.distance < 25 then
-                local read, best = pcall(aim_point, browser, p, t, transform, facing and facing.head, aim, now, anatomy,
-                                         obs.hunter_action_name)
+                local read, best, points = pcall(aim_point, browser, p, t, transform, facing and facing.head, aim, now, anatomy,
+                                         obs.hunter_action_name,em,enemy,call(info,"get_Object"))
                 aim = read and best or nil
+                part_set = read and points or nil
             else
                 aim = nil
             end
@@ -494,6 +513,7 @@ local function monster_data(obs, now, hunter, goal, director)
             end
             obs.head_facing_player_deg = facing.angle
             obs.head_axis_offset, obs.head_axis_along = facing.offset, facing.along
+            if now-facing.at<=.18 then obs.head_axis_signed=facing.signed_offset end
             obs.hostile_target_is_player = facing.hostile_to_player
             obs.enemy_target_category = facing.target_category
             obs.targeting_player = facing.target_is_player
@@ -522,12 +542,21 @@ local function monster_data(obs, now, hunter, goal, director)
             obs.slinger_aim_option=slinger_option
         end
         if aim and obs.distance < 25 then
+            obs.exposure=openings
             obs.aim_kind, obs.aim_position = aim.kind, aim.position
             obs.aim_reachable = aim.reachable
             obs.aim_index, obs.aim_since = aim.index, aim.since
-            obs.aim_age = now - (aim_at - 0.12)
+            obs.aim_age = math.max(0,now - (aim_at - 0.12))
             obs.aim_distance, obs.aim_bearing_deg = geometry(p, aim.position, mat)
             obs.aim_height = aim.position.y - p.y
+            if part_set and anatomy and obs.aim_age<=.20 then
+                obs.aim_candidates,obs.aim_candidate_uid={},obs.target_unique_index
+                for _,q in ipairs(part_set) do
+                    local d,b=geometry(p,q.position,mat)
+                    obs.aim_candidates[#obs.aim_candidates+1]={kind=q.kind,index=q.index,
+                        distance=d,bearing_deg=b,height=q.position.y-p.y,age=obs.aim_age}
+                end
+            end
         end
     else
         aim, aim_at, facing = nil, 0, nil
@@ -536,10 +565,6 @@ local function monster_data(obs, now, hunter, goal, director)
     if object then obs.target_object_address = tostring(object:get_address()) end
     sneak.observe(browser,hunter,obs,facing,mat,now)
     intent_sensor.conditions(browser,em,obs,now)
-    if obs.distance and obs.distance <= 40 then
-        local ok, err = pcall(threats.sample, enemy, obs, now, hunter_transform)
-        if not ok then obs.body_attack_read_error = tostring(err) end
-    end
     local action = call(enemy, "getCurrentAction")
     if action then obs.action_name = action:get_type_definition():get_full_name() end
     if obs.action_name and obs.action_name:find("Sleep",1,true) then
@@ -551,6 +576,26 @@ local function monster_data(obs, now, hunter, goal, director)
     obs.motion_id = number(call(layer, "get_MotionID"))
     obs.motion_bank_id = number(call(layer, "get_MotionBankID"))
     obs.action_frame = number(call(layer, "get_Frame"))
+    if is_rey and obs.distance and obs.distance<=45 then
+        local speed=number(call(layer,"get_Speed"))
+        if speed and speed>=.45 and speed<=1.65 then obs.motion_speed=speed end
+        if obs.motion_bank_id==50 and obs.motion_id then
+            local node=call(layer,"get_HighestWeightMotionNode")
+            if node then
+                obs.motion_leaf={bank=number(call(node,"get_MotionBankID")),id=number(call(node,"get_MotionID")),
+                    frame=number(call(node,"get_Frame")),motion_frame=number(call(node,"get_MotionFrame")),
+                    weight=number(call(node,"get_Weight")),finish=number(call(node,"get_EndFrame")),
+                    tree_end=number(call(layer,"get_EndFrame"))}
+            end
+        end
+    end
+    rail.sample(obs,now)
+    if obs.distance and (obs.distance<=40 or obs.beam_events and obs.distance<=70) then
+        local ok,err=pcall(threats.sample,enemy,obs,now,hunter_transform,hunter)
+        if not ok then obs.body_attack_read_error=tostring(err) end
+    else
+        threats.reset()
+    end
 end
 
 function Sensors.sample(combat_readings, goal)

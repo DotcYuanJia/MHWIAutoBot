@@ -108,4 +108,37 @@ c=Sneak.new(); replay(70,"cPorterRideStepFallJump",true,true,false)
 obs=sample(70.1);obs.mounted=true;obs.in_combat=true
 intent,reason,r=c:step(obs,70.1)
 assert(intent==nil and not r.handled and reason=="monster_engaged")
+-- c72561 94.047 s: the neck/head-facing angle was 155.07°, the root-side
+-- flag false. Replay this specific exception without widening the F gate.
+local function close_rey()
+    local o=sample(100)
+    o.target_profile,o.target_legendary="rey_dau",2
+    o.distance,o.head_distance,o.head_facing_player_deg,o.head_age=2.44,3.68,155.07,0.049
+    o.sneak.behind,o.sneak.eligible,o.sneak.sight_match=false,true,true
+    return o
+end
+c=Sneak.new();obs=close_rey()
+intent,reason,r=c:step(obs,100)
+assert(intent and intent.action=="sneak_attack" and r.prompt_geometry=="king_rey_close_head_rear")
+obs.sneak.at=100.2
+assert(c:step(obs,100.2)==nil and r.attempts==1)
+for _,change in ipairs({
+    function(o)o.sneak.sight_match=false end,
+    function(o)o.sneak.eligible=false end,
+    function(o)o.sneak.uid=o.target_unique_index+1 end,
+    function(o)o.sneak.combat_monster=true end,
+    function(o)o.sneak.combat_player=true end,
+    function(o)o.in_combat=true end,
+    function(o)o.head_facing_player_deg=129.9 end,
+    function(o)o.head_age=0.151 end,
+    function(o)o.sneak.at=99.84 end,
+    function(o)o.distance=3.01 end,
+    function(o)o.head_distance=5.01 end,
+    function(o)o.target_profile="generic" end,
+    function(o)o.target_legendary=1 end,
+}) do
+    obs=close_rey();change(obs)
+    local a=Sneak.new():step(obs,100)
+    assert(not a or a.action~="sneak_attack")
+end
 print("Sneak: rear steering, sheathing, one-shot target-verified F, native action/hit confirmation and fallback passed")

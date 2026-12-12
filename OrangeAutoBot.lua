@@ -48,7 +48,7 @@ local function close_capture()
 end
 re.on_script_reset(close_capture)
 local runtime = loaded and implementation or nil
-local next_poll, next_tick, next_status = 0, 0, 0
+local next_poll, next_tick, next_status, last_phase = 0, 0, 0, nil
 local command = {}
 local status = {phase = loaded and "idle" or "load_error", detail = loaded and "Ready" or tostring(implementation)}
 local boot = tostring(os.time()) .. "-" .. tostring(math.floor(os.clock() * 1000))
@@ -59,6 +59,14 @@ re.on_application_entry("UpdateBehavior", function()
     if now >= next_poll then
         next_poll = now + 0.15
         local ok, input = pcall(json.load_file, folder .. "command.json")
+        -- A transient empty read during the atomic rename was observed
+        -- during 0c9c62. Skip this tick, retry promptly and never extend
+        -- the existing lease or repeat the previous input.
+        if (not ok or type(input)~="table") and command.boot==boot and command.enabled
+            and type(command.until_time)=="number" and command.until_time>=os.time() then
+            next_poll=now+.035
+            return
+        end
         command = ok and type(input) == "table" and input or {}
     end
     local enabled = command.boot == boot and command.enabled == true
@@ -111,10 +119,16 @@ re.on_application_entry("UpdateBehavior", function()
             if enabled then runtime = nil end
         end
     end
-    if now >= next_status or status.intent or status.item_request then
-        next_status = now + (enabled and 0.1 or 0.6)
+    if now >= next_status or status.phase~=last_phase or status.intent or status.item_request or (status.obs and
+        (status.obs.gs_response or status.obs.order_result or status.obs.finisher_result or status.obs.storm_result
+         or status.obs.sharpening and status.obs.sharpening.state~="pending"
+         or status.obs.offset_response and status.obs.offset_response.changed)) then
+        local fast=enabled and status.obs and status.obs.target_profile=="rey_dau"
+            and (status.obs.hit_forecast or status.obs.rail_escape or status.obs.beam_events or status.obs.ride_crossing or status.obs.rey_response=="wing_entry")
+        next_status = now + (fast and .045 or enabled and .1 or .6)
         sequence = sequence + 1
         status.boot, status.sequence, status.session = boot, sequence, command.session
+        last_phase=status.phase
         status.supports_restock = runtime ~= nil and runtime.supports_restock == true
         status.quest_protocol = runtime and runtime.quest_protocol
         json.dump_file(folder .. "status.json", status, -1)
@@ -122,8 +136,8 @@ re.on_application_entry("UpdateBehavior", function()
 end)
 
 re.on_draw_ui(function()
-    if imgui.tree_node("MHWIAutoBot") then
-        imgui.text("MHWIAutoBot  |  " .. tostring(status.phase))
+    if imgui.tree_node("OrangeAutoBot") then
+        imgui.text("OrangeAutoBot  |  " .. tostring(status.phase))
         if status.quest then imgui.text(tostring(status.quest.asset_id) .. "  " .. status.quest.title) end
         imgui.text(tostring(status.detail or ""))
         imgui.tree_pop()

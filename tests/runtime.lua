@@ -68,6 +68,34 @@ assert(tick(12, "next").phase == "rewards")
 active, result, observation.result, observation.playing = false, false, false, false
 assert(tick(13, "next").phase == "complete")
 
+-- Repeating the same event: the result module initially exposes the
+-- old failed record, despite a confirmed live kill in this session.
+local old_gui=gui
+local old_find=sdk.find_type_definition
+local ending=3
+sdk.find_type_definition=function()
+    return {get_field=function(_,k)return {get_data=value(k=="CLEAR" and 2 or 3)} end}
+end
+local results=object({get_MissionId=value(450),get_QuestEndType=function()return ending end,
+    get_ClearTime=function()return ending==3 and 1682420 or 2338700 end,get_JoinMemberNum=value(1)})
+gui=object({isQuestResultFlowActive=function()return result end,isOpenFullScreenUI=value(false),
+    getQuestResult=value(object({get_QuestResult=value(results)}))})
+active,result,observation.success,observation.result,observation.playing=true,false,false,false,true
+assert(tick(14,"repeat").phase=="hunt")
+observation.success=true
+assert(tick(15,"repeat").phase=="loot")
+result,observation.result,observation.playing,observation.success=true,true,false,false
+local stale=tick(16,"repeat")
+assert(not stale.intent and not stale.result_info and stale.outcome=="success")
+assert(not tick(16.8,"repeat").intent)
+ending=2
+local accepted=tick(17,"repeat")
+assert(accepted.phase=="rewards" and accepted.result_info.clear_time_ms==2338700)
+active,result,observation.result=false,false,false
+local paused=runtime.tick(18,false,{session="repeat"})
+assert(paused.phase=="complete" and not paused.intent,"confirmed return needs no foreground input")
+gui,sdk.find_type_definition=old_gui,old_find
+
 -- A pending consumption receipt never owns the physical input stream.
 active, result = true, false
 observation.playing, observation.success, observation.result = true, false, false
@@ -205,3 +233,72 @@ can_place=false
 q,out=placement("cannot_place",560)
 assert(not out.intent and q.selection_cancelled and not q.barrel_input_at)
 print("Barrel cursor: two fresh matching frames, interruption, different target, waking and focus loss passed")
+
+-- Only an actual new departure for this pilot arms the once-only seed.
+local quest=package.loaded["orange.quest"]
+quest.prepare=function()return true,"accepted" end
+quest.depart=function()return "camp" end
+local expected_asset="600100"
+package.loaded["orange.supply"].step=function(_,asset)
+    assert(asset==expected_asset); return "done",{detail="topped up"}
+end
+local camp_selected,camp_usable=1,true
+api.cursor=function(name)
+    return camp_selected,({well_done_steak=8,might_seed=125})[name],camp_usable
+end
+package.loaded["orange.combat"].new=function()return {
+    item_dispatched=function()end,
+    step=function(self,o)
+        if o.max_health<150 and not self.meal_attempted then
+            self.meal_attempted=true
+            return {action="use_item",item="well_done_steak"},"steak"
+        end
+        return {action="mount"},"travel"
+    end}
+end
+local function depart(t,session,hp,seed,asset)
+    expected_asset=asset or "600100"; goal.asset_id=expected_asset
+    active,result,observation.playing,observation.result,observation.success=false,false,false,false,false
+    observation.quest_id,observation.accepted_quest_id=nil,-1
+    observation.target_found,observation.distance,observation.health_ratio=true,90,1
+    observation.in_combat,observation.drawn,observation.mounted=false,false,false
+    observation.hunter_action_name,observation.move_action_enabled="app.PlayerCommonAction.cIdle",true
+    observation.damage_action,observation.action_name=false,"app.Em0156_00Action.cSunbathing"
+    observation.max_health,observation.inventory,observation.buffs=hp,{well_done_steak=5,might_seed=10},{seed=seed}
+    assert(tick(t,session).phase=="departing")
+    active,observation.playing,observation.quest_id=true,true,goal.mission_id
+end
+depart(600,"seed-first-window",100,0)
+camp_selected=8
+assert(not tick(600.1,"seed-first-window").intent)
+assert(tick(600.25,"seed-first-window").intent.item=="well_done_steak")
+observation.max_health=150
+assert(tick(600.5,"seed-first-window").intent.action=="next_item")
+camp_selected,camp_usable=125,false
+assert(not tick(600.8,"seed-first-window").intent)
+camp_usable=true
+assert(not tick(601,"seed-first-window").intent)
+local go=tick(601.12,"seed-first-window")
+assert(go.intent.action=="use_selected" and go.intent.item=="might_seed" and go.item_request.path=="camp_selected")
+assert(not tick(601.4,"seed-first-window").intent)
+observation.buffs.seed=179.5
+local verified_seed=tick(602.9,"seed-first-window")
+assert(verified_seed.intent.action=="mount" and verified_seed.last_item.verified and verified_seed.last_item.name=="might_seed")
+observation.buffs.seed=0
+assert(tick(603.1,"seed-first-window").intent.action=="mount","one seed dispatch per departure")
+depart(610,"already-buffed",150,50)
+assert(tick(610.2,"already-buffed").intent.action=="mount")
+depart(620,"nearby-threat",150,0)
+camp_selected=1
+assert(tick(620.2,"nearby-threat").intent.action=="next_item")
+observation.in_combat,observation.distance=true,6
+assert(tick(620.5,"nearby-threat").intent.action=="mount","unsafe cursor selection must be abandoned")
+depart(630,"another-quest",150,0,"101000")
+assert(tick(630.2,"another-quest").intent.action=="mount")
+depart(640,"seed-timeout",150,0)
+camp_selected=1
+assert(tick(640.2,"seed-timeout").intent.action=="next_item")
+camp_selected=125
+assert(tick(647.3,"seed-timeout").intent.action=="mount","expired selection cannot use the next item")
+assert(tick(648,"seed-timeout").intent.action=="mount","do not start a second selection after timeout")
+print("600100 opening seed: steak first, confirmed cursor twice, timer receipt, no repeat, danger and other-quest gates passed")

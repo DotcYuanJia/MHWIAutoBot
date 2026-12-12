@@ -29,6 +29,13 @@ class QuestSelection(unittest.TestCase):
         self.assertIn("Enter a quest ID", output.getvalue())
         self.assertIn("Quest [Enter for 600100", read_input.call_args.args[0])
 
+    def test_quest_restock_does_not_start_a_hunt(self):
+        with patch("sys.argv", ["bot.py", "restock", "--quest", "无言的闪光"]), \
+                patch("bot.run", return_value="complete") as run, redirect_stdout(io.StringIO()):
+            self.assertEqual(bot.main(), 0)
+        self.assertEqual(run.call_args.args[2], "restock")
+        self.assertEqual(run.call_args.args[3]["asset_id"], "600100")
+
     def test_keywords_and_ambiguous_names_do_not_start_a_hunt(self):
         with redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit):

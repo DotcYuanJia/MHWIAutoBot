@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>煌雷龙 · 碰撞回放</title>
+<style>
+:root{color-scheme:dark;--bg:#10161b;--panel:#19232c;--ink:#f1f5f9;--muted:#a7b9c3;--rule:#32414c;--hot:#ff8068;--cool:#63e7d8;--spark:#ffc670;--ghost:#90b3cc}
+*{box-sizing:border-box}body{margin:0 auto;padding:24px 4vw 40px;max-width:1550px;background:var(--bg);color:var(--ink);font:15px/1.6 "Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums}header,.bar,.legend,.ctrl,.track,.stepper{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.bar{justify-content:space-between}header{margin-bottom:20px}h1{font-size:clamp(22px,2.2vw,34px);margin:2px 0;font-weight:600;letter-spacing:.03em}h2{font-size:16px;font-weight:500;margin:0}small,.minor{color:var(--muted);font-size:13px}.eyebrow{color:var(--cool);font:600 12px/1.6 ui-monospace,monospace;letter-spacing:.12em}
+button,select,input{font:inherit;color:inherit;accent-color:var(--cool);min-width:0}select,button{background:var(--panel);border:1px solid var(--rule);border-radius:8px;padding:7px 12px}button{cursor:pointer}
+button:hover,button[aria-pressed=true]{background:#2c434b;border-color:var(--cool)}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--cool);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}#play{background:var(--cool);color:var(--bg);font-weight:600;min-width:75px}#clip{width:min(100%,420px)}.ctrl{margin-bottom:14px}.ctrl span{color:var(--muted)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 295px;gap:14px}.view,aside{background:var(--panel);border:1px solid var(--rule);border-radius:14px;overflow:hidden}.view{position:relative}.bar{padding:10px 15px;border-bottom:1px solid var(--rule)}aside{padding:16px 18px}.scene{width:100%;height:clamp(390px,50vh,630px);position:relative}canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+dl{display:grid;grid-template-columns:auto 1fr;font-size:14px;gap:6px 10px;margin:12px 0}dt{color:var(--muted)}dd{margin:0;text-align:right;overflow-wrap:anywhere}.hero{color:var(--cool)}.risk{color:var(--hot)}.spark{color:var(--spark)}#result{margin:8px 0 12px;font-size:22px;font-weight:600}hr{border:none;border-top:1px solid var(--rule);margin:14px 0}.legend{padding:10px 14px;border-top:1px solid var(--rule);gap:10px 19px}.legend span{white-space:nowrap;font-size:13px}.legend i{display:inline-block;width:19px;border-top:4px solid currentColor;border-radius:4px;vertical-align:middle;margin-right:6px}.legend i.contact{width:10px;height:10px;border-radius:50%;background:#fff;border:2px solid #fff}
+.track{margin-top:18px}.track>input{flex:1;min-width:130px}.track output{font:600 18px/1.6 ui-monospace,monospace}.stepper{gap:6px}#status{overflow-wrap:anywhere}.help{max-width:1000px;margin-top:14px;font-size:13px;color:var(--muted)}#marks{display:flex;gap:8px;flex-wrap:wrap;margin-top:15px}#marks button{font-size:13px}.num{font-family:ui-monospace,monospace}#pose{max-width:200px;text-align:right}
+@media(max-width:880px){body{padding:15px 14px}main{grid-template-columns:minmax(0,1fr)}aside{display:grid;grid-template-columns:1fr 1fr;gap:20px}hr{display:none}.scene{height:380px}.ctrl{gap:7px}.track input{flex-basis:100%}}@media(max-width:530px){aside{display:block}.bar{gap:5px}hr{display:block}button,select{padding:8px 10px}.scene{height:350px}.track{gap:8px}.legend{gap:8px}.ctrl select{width:100%}header{gap:4px;margin-bottom:12px}}
+</style>
+</head>
+<body>
+<header><div><div class="eyebrow">MHWIAUTOBOT / 600100</div><h1>煌雷龙 · 碰撞回放</h1></div><div class="minor" id="run"></div></header>
+<div class="ctrl"><label for="clip">片段</label><select id="clip"></select><button id="prior">上一段</button><button id="next">下一段</button><span id="counter"></span></div>
+<main>
+<section class="view">
+<div class="bar"><div class="stepper"><button id="top" aria-pressed="false">俯视</button><button id="side" aria-pressed="false">侧视</button><button id="tilt" aria-pressed="true">斜视</button></div>
+<label class="minor">视野 <select id="zoom"><option value="5">5 米</option><option value="10" selected>10 米</option><option value="18">18 米</option><option value="32">32 米</option></select></label></div>
+<div class="scene"><canvas id="scene" role="img" aria-label="当前采样中猎人和攻击体的相对位置。可切换角度或拖动旋转。"></canvas></div>
+<div class="bar"><label class="minor">预测时刻 <select id="lead"><option value="0">仅当前</option><option value="1">+80 ms</option><option value="2">+160 ms</option><option value="3">+240 ms</option></select></label><label class="minor">移动候选 <select id="routes"><option value="">隐藏</option><option value="walk">步行 / 跑动</option><option value="roll">翻滚位移</option></select></label><small id="projection"></small></div>
+<div class="legend"><span><i class="hero"></i>猎人</span><span><i style="color:var(--ghost)"></i>其他攻击体</span><span><i class="risk"></i>预测威胁</span><span><i class="spark"></i>电场</span><span><i class="contact"></i>回调接触点</span></div>
+</section>
+<aside>
+<div><div class="eyebrow" id="phase"></div><div id="result"></div><div id="status" class="minor"></div><dl id="hit"></dl></div>
+<div><hr><h2>现场记录</h2><dl id="action"></dl></div>
+</aside>
+</main>
+<div class="track"><button id="play">播放</button><div class="stepper"><button id="back" aria-label="上一帧">−1 帧</button><button id="forward" aria-label="下一帧">+1 帧</button></div><output id="time"></output><input id="timebar" type="range" min="0" max="1" aria-label="日志时间"><select aria-label="播放速度" id="speed"><option value=".1">0.1×</option><option value=".25" selected>0.25×</option><option value=".5">0.5×</option><option value="1">1×</option></select></div>
+<div id="marks"></div>
+<div class="help">每格 1 米。以各采样时刻猎人的位置为原点，水平轴 X、Z，竖轴 Y。拖动画面可旋转。两维投影相交时请检查三维间距。猎人受击体关闭时使用虚线表示骨骼参考位置。白点与白色轮廓来自游戏接触回调，可能比当前几何快照晚一个物理帧。</div>
+<div class="help">时间轴只包含有形状、雷区或回调的采样，按实际时差播放。蓝绿色箭头为提交的方向，朝向按游戏镜头换算。虚线电场表示预告位置，显示时间为距离生效的秒数。预测接触受动作变向、地形与相邻攻击影响，不能直接推断最终伤害。</div>
+<div class="help">打开预测后，紫色虚线显示选中攻击体相对当前原点的未来位置。动作轨迹由本地模型离线重算。直线估计只使用该帧的两个端点速度。移动候选按当时的镜头方向排列，亮色圆点为策略选中的方向，红线表示路径可能接触，灰线表示余量较小。翻滚位移不包含无敌帧。</div>
+<script>
+"use strict";
+const data=/*__COLLISIONS__*/;
+const el=k=>document.getElementById(k),records=data.records,cv=el("scene"),ctx=cv.getContext("2d");
+const dir=["forward","forward_right","right","back_right","back","back_left","left","forward_left"];
+const words=["前","右前","右","右后","后","左后","左","左前"];
+const phases={overlap:"当前重叠",intercept:"预计交会",preview_risk:"前摇预警",separated:"短窗分离",disabled:"受击体关闭",preview:"前摇估计",stale:"读数过期",uncertain:"轨迹未确认"};
+const actions={guard:"防御",dodge:"翻滚",offset:"上捞斩",tackle:"肩撞",strafe:"移动",attack:"攻击",approach:"靠近",release:"松开",charge:"蓄力",focus:"集中",focus_strike:"集中贯穿斩",secondary:"横扫斩"};
+const routes={walk:"走位",roll:"翻滚方向",watch:"保留动作",guard:"格挡",wait_guard:"等待格挡",press:"进攻",reserve:"留防守窗口",step:"踏步转防御",holding:"维持防御",covered:"已有霸体",evading:"已有回避计时",charge:"蓄力转肩撞",roll_tackle:"滚中肩撞",side_tackle:"横扫接肩撞",prepare:"准备肩撞"};
+let record=0,index=0,yaw=-.48,tilt=.65,timer=0,drag;
+const current=()=>records[record].frames[index];
+const fmt=(v,u="",n=2)=>typeof v==="number"?v.toFixed(n)+u:"—";
+function detail(id,pairs){
+ const target=el(id);target.replaceChildren();
+ for(const [key,val] of pairs){const a=document.createElement("dt"),b=document.createElement("dd");a.textContent=key;b.textContent=val??"—";target.append(a,b)}
+}
+function draw(){
+ const f=current(),w=cv.clientWidth,h=cv.clientHeight,dpi=Math.min(2,devicePixelRatio||1);
+ cv.width=w*dpi;cv.height=h*dpi;ctx.scale(dpi,dpi);
+ const r=Number(el("zoom").value),m=Math.min(w,h)/r,cy=Math.cos(yaw),sy=Math.sin(yaw),st=Math.sin(tilt),ct=Math.cos(tilt);
+ function pos(x,y,z){return [w*.5+m*(x*cy-z*sy),h*.52-m*((y-1)*ct+(z*cy+x*sy)*st)]}
+ function path(a,b,color,size=1,dashed=false,alpha=1){
+  ctx.save();ctx.globalAlpha=alpha;ctx.strokeStyle=color;ctx.lineCap="round";ctx.lineWidth=size;
+  ctx.setLineDash(dashed?[5,6]:[]);ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(b[0]+.001,b[1]);ctx.stroke();ctx.restore()
+ }
+ function label(p,t,color,align="left"){ctx.font='13px "Microsoft YaHei",sans-serif';ctx.textAlign=align;ctx.fillStyle=color;ctx.fillText(t,p[0],p[1])}
+ function cap(s,c,alpha,disabled=false){
+  if(!s)return;const a=pos(...s.slice(0,3)),b=pos(...s.slice(3,6)),d=s[6]*m*2;
+  if(!disabled)path(a,b,c,Math.max(2,d),false,alpha);
+  path(a,b,c,disabled?1.5:2,disabled,Math.min(1,alpha*3));
+  if(alpha>=.26||disabled){
+   const angle=Math.atan2(b[1]-a[1],b[0]-a[0]);
+   ctx.save();ctx.strokeStyle=c;ctx.globalAlpha=disabled?.48:.84;ctx.lineWidth=1.3;ctx.setLineDash(disabled?[5,5]:[]);
+   ctx.beginPath();ctx.arc(a[0],a[1],d/2,angle+Math.PI/2,angle+Math.PI*1.5);ctx.arc(b[0],b[1],d/2,angle-Math.PI/2,angle+Math.PI/2);ctx.closePath();ctx.stroke();ctx.restore()
+  }
+ }
+ const g=tilt<.18?"Y":"Z",q=f.info,N=Math.ceil(r*2.5);
+ for(let i=-N;i<=N;i++){
+  let c=i?"#30414c":"#4b6472";
+  if(tilt<.18){path(pos(i,-N,0),pos(i,N,0),c);path(pos(-N,i,0),pos(N,i,0),c)}
+  else {path(pos(i,0,-N),pos(i,0,N),c);path(pos(-N,0,i),pos(N,0,i),c)}
+ }
+ label([15,23],"1 米 / 格","#c1d1d9");label([w-15,23],"L"+f.line,"#c1d1d9","right");
+ const lane=q[el("routes").value];
+ if(lane){
+  const dist=Math.max(.3,Math.min(2,lane[1]*.22)),a=pos(0,.05,0);
+  lane[2].forEach((gap,i)=>{
+   const t=f.angle+i*Math.PI/4,b=pos(Math.cos(t)*dist,.05,Math.sin(t)*dist);
+   const color=gap<=0?"#ff8068":gap<.24?"#95a8b7":"#63e7d8";
+   pathLine(a,b,color,i===lane[0]);
+  });
+ }
+ function pathLine(a,b,color,selected){
+  ctx.save();ctx.strokeStyle=color;ctx.lineWidth=selected?3:1.5;ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.stroke();
+  if(selected){ctx.fillStyle="#f7fafa";ctx.beginPath();ctx.arc(...b,4.5,0,Math.PI*2);ctx.fill()}ctx.restore()
+ }
+ for(const e of f.fields){
+  const z=pos(...e.slice(0,3)),rad=e[3]*m;
+  ctx.save();ctx.setLineDash(e[4]>0||e[4]===null?[6,5]:[]);ctx.fillStyle="#ffc67016";ctx.strokeStyle="#ffc670";ctx.lineWidth=1.6;
+  ctx.beginPath();ctx.arc(z[0],z[1],rad,0,2*Math.PI);ctx.fill();ctx.stroke();ctx.restore();
+  if(z[0]>50&&z[0]<w-50&&z[1]>45&&z[1]<h-20)label([z[0],z[1]-10],e[4]===null?"近炮":e[4]>.01?"−"+e[4].toFixed(2)+" s":"已生效","#ffc670","center")
+ }
+ for(const s of f.beams||[])cap(s,"#ffc670",.32,!["transformed","live_impact"].includes(f.beam_source));
+ const threat=s=>s[7]===(q.danger_set??q.request)&&s[8]===q.danger_index;
+ for(const s of f.body)if(!threat(s))cap(s,"#91b7d3",.12);
+ const lead=Number(el("lead").value);
+ let message=lead?"无可靠外推":"实测位置";
+ for(const s of f.body)if(threat(s)){
+  cap(s,"#ff8068",.38,q.source==="joints");
+  if(lead){
+   let projected=f.projection?.[lead-1];
+   if(projected){message="动作轨迹 · 离线复算"}
+   else if(!f.curve&&s.length>=17){projected=s.slice(0,6).map((x,i)=>x+s[11+i]*lead*.08);message="端点速度 · 直线估计"}
+   if(projected)cap([...projected,s[6]],"#dbabfa",.48,true)
+  }
+  const p=pos(...s.slice(0,3));if(p[0]>10&&p[0]<w-48&&p[1]>45&&p[1]<h-8)label([p[0]+7,p[1]-10],"#"+s[8],"#ffe1d9")
+ }
+ el("projection").textContent=message;
+ for(const s of f.hero)cap(s,"#63e7d8",.62,!s[7]||f.pose!=="live");
+ for(const c of f.contact){
+  if(c.attack&&c.attack[6]<12)cap(c.attack,"#f7fafa",.27);
+  if(c.hero)cap(c.hero,"#63e7d8",.42);
+  if(c.pos){const a=pos(...c.pos);ctx.fillStyle="#fff";ctx.strokeStyle="#10161b";ctx.lineWidth=2;ctx.beginPath();ctx.arc(...a,5,0,2*Math.PI);ctx.fill();ctx.stroke()}
+ }
+ const i=dir.indexOf(f.direction);
+ if(i>=0){
+  const theta=f.angle+i*Math.PI/4,dx=Math.cos(theta),dz=Math.sin(theta);
+  const a=pos(0,.08,0),b=pos(dx*1.6,.08,dz*1.6);path(a,b,"#5dfae5",3);
+  const angle=Math.atan2(b[1]-a[1],b[0]-a[0]);
+  for(const d of [-.55,.55])path(b,[b[0]-11*Math.cos(angle+d),b[1]-11*Math.sin(angle+d)],"#5dfae5",3)
+ }
+ const center=pos(0,0,0);
+ for(const [name,v] of [["X",[1,0,0]],["Y",[0,1,0]],["Z",[0,0,1]]]){
+  const a=pos(...v),x=(a[0]-center[0])/m,y=(a[1]-center[1])/m;if(Math.hypot(x,y)<.22)continue;
+  path([53,h-49],[53+28*x,h-49+28*y],"#c1d1d9",1.5);
+  label([53+39*x,h-45+39*y],name,"#c1d1d9","center")
+ }
+}
+function show(i){
+ const list=records[record].frames;index=Math.max(0,Math.min(list.length-1,i));
+ const f=current(),q=f.info,c=f.contact[0],di=dir.indexOf(f.direction);
+ el("timebar").value=Math.round((f.t-list[0].t)*1000);el("time").textContent=f.t.toFixed(3)+" s";
+ el("back").disabled=index===0;el("forward").disabled=index===list.length-1;
+ el("phase").textContent=f.clip[0]+" / "+f.clip[1]+"   ·   F "+fmt(f.clip[2],"",1);
+ el("result").textContent=c?c.response:(phases[q.state]||"独立电场");
+ el("result").className=c&&c.loss>0?"risk":c&&c.response==="精防动作"?"hero":q.eta!=null?"risk":"";
+ el("status").textContent=f.move;
+ detail("hit",[
+  ["攻击体",f.body.length?f.body.length+" 个 · "+(q.source==="joints"?"估计":"已启用"):"—"],
+  ["当前间距",fmt(q.gap," 米",3)],["最近 / 预警索引",(q.closest??"—")+" / "+(q.danger_index??"—")],
+  ["预计接触",q.eta==null?"未确认":Math.round(q.eta*1000)+" ms"],
+  ["预警部位",q.eta==null?"—":q.danger_part===1?"上身":"下身"],
+  ["判定路径",q.curve?"动作轨迹":q.tracks?"直线外推":"—"],
+  ["电场",f.fields.length?f.fields.length+" 处"+(f.fields.some(e=>e[6])?" · 高度估计":""):"—"],
+  ["雷炮形状",f.beams?.length||"—"]]);
+ detail("action",[
+  ["猎人",f.hunter],["血量",fmt(f.health,"",1)],["决策候选",routes[f.plan]||routes[f.choice]||"—"],
+  ["当前保护",f.flags?.join(" + ")||"—"],["接触时标记",c?.protected?.join(" + ")||"—"],
+  ["按键请求",f.request?(actions[f.request]||f.request)+(di>=0?" · "+words[di]:""):"—"],
+  ["接触回读",c?c.type+(c.slot==null?"":" #"+c.slot):"—"],
+  ["接触部位",c?.part===1?"上身":c?.part===2?"下身":"—"],["相邻净掉血",fmt(c?.loss,"",1)],
+  ["录像位置",data.offset==null?"—":fmt(f.t+data.offset," 秒")]]);
+ el("counter").textContent=(record+1)+" / "+records.length+" 段";
+ draw()
+}
+function stop(){clearTimeout(timer);timer=0;el("play").textContent="播放"}
+function step(i){stop();show(i)}
+function select(k,start=0){
+ stop();record=Math.max(0,Math.min(k,records.length-1));el("clip").value=record;
+ const list=records[record].frames;
+ el("timebar").max=Math.max(1,Math.round((list.at(-1).t-list[0].t)*1000));
+ el("prior").disabled=record===0;el("next").disabled=record===records.length-1;
+ el("marks").replaceChildren();
+ list.forEach((f,i)=>{for(const c of f.contact){let a=document.createElement("button");a.textContent=f.t.toFixed(2)+" s · "+c.type+" · "+c.response;a.onclick=()=>step(i);el("marks").append(a)}});
+ show(start)
+}
+function play(){
+ const list=records[record].frames;
+ if(index>=list.length-1){stop();return}
+ el("play").textContent="暂停";
+ timer=setTimeout(()=>{show(index+1);play()},Math.max(10,(list[index+1].t-current().t)*1000/Number(el("speed").value)))
+}
+el("run").textContent=data.run+" · "+records.reduce((n,r)=>n+r.frames.length,0)+" 帧";
+for(const [i,r] of records.entries()){
+ const label=r.t.toFixed(1)+" s  ·  "+r.title+(r.perfect?"  ·  精防":"")+(r.loss?"  ·  受击":"");
+ el("clip").add(new Option(label,i))
+}
+el("clip").onchange=e=>select(Number(e.target.value));el("zoom").onchange=draw;
+el("lead").onchange=el("routes").onchange=draw;
+el("play").onclick=()=>{if(timer)stop();else{if(index===records[record].frames.length-1)show(0);play()}};
+el("timebar").oninput=e=>{const f=records[record].frames,goal=f[0].t+Number(e.target.value)/1000;let k=0;for(let i=1;i<f.length;i++)if(Math.abs(f[i].t-goal)<Math.abs(f[k].t-goal))k=i;step(k)};
+el("back").onclick=()=>step(index-1);el("forward").onclick=()=>step(index+1);
+el("prior").onclick=()=>select(record-1);el("next").onclick=()=>select(record+1);
+function view(which){for(const k of ["top","side","tilt"])el(k).setAttribute("aria-pressed",String(k===which));draw()}
+el("top").onclick=()=>{yaw=0;tilt=Math.PI/2;view("top")};el("side").onclick=()=>{yaw=0;tilt=0;view("side")};
+el("tilt").onclick=()=>{yaw=-.48;tilt=.65;view("tilt")};
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,yaw,tilt]};
+cv.onpointermove=e=>{if(drag){yaw=drag[2]+(e.clientX-drag[0])*.009;tilt=Math.max(0,Math.min(Math.PI/2,drag[3]+(e.clientY-drag[1])*.008));view("")}};
+cv.onlostpointercapture=cv.onpointerup=()=>{drag=null};
+window.onresize=draw;
+select(...data.start)
+</script>
+</body>
+</html>

@@ -9,7 +9,12 @@ local function length(x,z) return math.sqrt(x*x+z*z) end
 local function point(p) return p and type(p.x)=="number" and type(p.z)=="number" end
 local directions = {"forward","forward_right","right","back_right","back","back_left","left","forward_left"}
 local idle = {cIdle=true,cRunStop=true,cMoveStop=true,cDashStop=true,cWalkStop=true}
-local function is_loop(o) return o.motion_bank_id==4 and o.motion_id==40 end
+function Wake.loop(o)
+    if o.motion_bank_id~=4 or o.sleep_active==false then return false end
+    -- c72561: 3/27 -> 4/41 (sleep flag still on) -> 3/30 (awake).
+    if o.motion_id==41 then return o.target_anatomy=="rey_dau" and o.sleep_active==true end
+    return o.motion_id==40
+end
 function Wake.sleeping(o)
     local name = short(o.action_name)
     return name=="cDamageSleep" or name=="cToDamageSleepFallDown"
@@ -139,6 +144,44 @@ local function fit_line(r,o)
     r.line=best
     r.ax,r.az=best.ax,best.az
 end
+
+-- A straight waypoint from behind the skull can run into the sleeping
+-- body for the entire budget. Work around the near side of the neck.
+local function skirt(r,o,now,hx,hz)
+    if o.target_anatomy~="rey_dau" or r.line or r.retry or r.confirmed>0 then return end
+    local along=-(hx*r.ax+hz*r.az)
+    local side=(hx*r.az-hz*r.ax)*r.side
+    if not r.skirt and along< -2 and math.abs(side)<4.5 then r.skirt="out" end
+    if not r.skirt or r.skirt=="clear" then return end
+    if along>=1.5 then r.skirt="clear";return end
+    if side>=4.35 then r.skirt="around" end
+    local goal=r.skirt=="out" and math.min(along,-2) or 2.6
+    return walk(r,o,now,hx+r.ax*goal-r.az*r.side*5.6,hz+r.az*goal+r.ax*r.side*5.6)
+end
+
+-- On 0c9c62 a barrel was already verified but the hunter stood 1.77 m
+-- above the head. Try one neighboring approach without crossing a barrel.
+local function alternate_line(r,o)
+    local head=o.head_position
+    local barrels=o.barrel_entities or {}
+    if r.confirmed>0 and #barrels<r.confirmed then return end
+    for _,degrees in ipairs({25,-25,40,-40}) do
+        local a=math.rad(degrees*r.side)
+        local x,z=r.ax*math.cos(a)-r.az*math.sin(a),r.ax*math.sin(a)+r.az*math.cos(a)
+        local safe=x*r.base_x+z*r.base_z>=.42
+        for _,b in ipairs(barrels) do
+            if not point(b.position) then safe=false;break end
+            local dx,dz=b.position.x-head.x,b.position.z-head.z
+            if dx*x+dz*z>.30 and math.abs(dx*z-dz*x)<1.85 then safe=false;break end
+        end
+        if safe then
+            r.ax,r.az,r.alternate,r.steep_at=x,z,true,nil
+            r.line={ax=x,az=z,angle=math.deg(math.atan(r.base_x*z-r.base_z*x,r.base_x*x+r.base_z*z)),
+                blocked=false,adjusted=true}
+            return true
+        end
+    end
+end
 local function chain(r,o,now,a)
     local f,clip=o.hunter_action_frame or -1,o.hunter_motion_id
     if now-r.started>10 then return finish(r,"combo timeout") end
@@ -211,7 +254,7 @@ function Wake:step(o,now,a)
     end
     o.wakeup=r
     if r.done then return end
-    if not r.stable and is_loop(o) then
+    if not r.stable and Wake.loop(o) then
         r.stable,r.baseline,r.hp=now,o.hit_count,o.target_hp
         r.stage="place"
     end
@@ -219,7 +262,7 @@ function Wake:step(o,now,a)
         if r.baseline and o.hit_count and o.hit_count>r.baseline then
             return finish(r,"hunter contact")
         end
-        if not is_loop(o) or o.sleep_active==false or (r.hp and o.target_hp and o.target_hp<r.hp-.1) then
+        if not Wake.loop(o) or (r.hp and o.target_hp and o.target_hp<r.hp-.1) then
             return finish(r,"sleep disturbed")
         end
         if now-r.stable>29 then return finish(r,"sleep budget") end
@@ -249,6 +292,7 @@ function Wake:step(o,now,a)
         local n=length(x,z)
         if n<1 then return finish(r,"uncertain head axis") end
         r.ax,r.az=x/n,z/n
+        r.base_x,r.base_z=r.ax,r.az
         r.side=(x*hz-z*hx)>0 and -1 or 1
     end
     local ax,az=r.ax,r.az
@@ -259,6 +303,8 @@ function Wake:step(o,now,a)
         r.stage="space"
         if not kind and #r.requests==0 then r.skip="no barrel in pouch" end
     end
+    local detour,desc=skirt(r,o,now,hx,hz)
+    if detour then return detour,desc end
     if r.stage=="place" then
         -- Offset to the side of the jaw, clear of the incoming blade.
         local dx,dz=hx-az*r.side*1.15,hz+ax*r.side*1.15
@@ -304,9 +350,7 @@ function Wake:step(o,now,a)
     if o.head_height < -1.45 or o.head_height>3.1 then
         r.steep_at=r.steep_at or now
         if now-r.steep_at<.4 then return wait(r) end
-        if r.alternate or r.line then return finish(r,"steep approach") end
-        r.ax,r.az=.8*ax-.6*az*r.side,.8*az+.6*ax*r.side
-        r.alternate,r.steep_at=true,nil
+        if r.alternate or not alternate_line(r,o) then return finish(r,"steep approach") end
         return wait(r)
     end
     local yaw=wrap(o.head_bearing_deg)

@@ -10,10 +10,11 @@ from pathlib import Path
 MAX_GAP = 1.5  # heartbeat data is logged approximately once per second
 ATTACKS = ("cVerticalSlash", "cStrongVerticalSlash", "cSpiritVerticalSlash", "cSideSlash",
            "cStrongSideSlash", "cSpiritSideSlash", "cUpSlash", "cParrySlash", "cPenetrateSlash",
-           "cCloseSlash", "cTackle", "cStrike", "cKick")
+           "cCloseSlash", "cStealthAttack", "cStealthJumpAttack", "cStrike", "cKick")
 MOVE = ("cWalk", "cRun", "cDash", "cMove", "cPorterRide")
 ITEM_NAMES = {"max_potion":"秘药", "mega_potion":"回复药 G", "potion":"回复药", "well_done_steak":"烤熟的肉",
-              "might_seed":"怪力种子", "demon_powder":"鬼人粉尘", "demondrug":"鬼人药", "mega_demondrug":"鬼人药 G"}
+              "might_seed":"怪力种子", "demon_powder":"鬼人粉尘", "demondrug":"鬼人药", "mega_demondrug":"鬼人药 G",
+              "whetstone":"砥石","ancient_potion":"远古秘药","dust_of_life":"生命大粉尘","lifepowder":"生命粉尘"}
 
 
 def obs(row):
@@ -27,8 +28,17 @@ def numeric(value):
 def sighting(row):
     o = obs(row)
     mission_id = (row.get("quest") or {}).get("mission_id", o.get("selected_mission_id", 450))
-    return (o.get("playing") is True and o.get("target_found") is True
+    return (row.get("foreground") is not False and not o.get("loading") and
+            o.get("playing") is True and o.get("target_found") is True
             and numeric(o.get("target_hp")) and o.get("quest_id") == mission_id)
+
+
+def linked(left,right,gap=MAX_GAP):
+    def identity(r):
+        o=obs(r)
+        return (r.get("boot"),r.get("session"),o.get("quest_id"),o.get("target_unique_index"))
+    return (sighting(left) and sighting(right) and identity(left)==identity(right)
+            and 0<right["elapsed"]-left["elapsed"]<=gap+1e-9)
 
 
 def actor(row):
@@ -40,12 +50,14 @@ def actor(row):
         return "猫车/复归"
     if o.get("damage_action") or name.startswith(("cDamage", "cSmash", "cDownFace")) or ("Slip" in name and "StandUp" in name):
         return "受击硬直"
+    if name.startswith(("cGuard","cDodge","cAimDodge","cEscapeDodge","cParrySlashHit","cTackle")) or o.get("guard_active"):
+        return "格挡/回避"
+    if name in {"cWpDodgeOff","cWpMoveOff","cWpOff"}:
+        return "收刀"
     if name.startswith(ATTACKS):
         return "攻击动作"
     if "Charge" in name:
         return "蓄力过渡"
-    if name.startswith(("cDodge", "cGuard")) or o.get("guard_active"):
-        return "格挡/回避"
     if name in {"cIdle", "cAimIdle", "cDashStop", "cRunStop", "cWalkStop"}:
         return "停步/待机"
     if name.startswith("cAttackToWalk"):
@@ -65,9 +77,14 @@ def decision(row):
     if cmd in {"approach", "mount", "dismount", "sprint"} or detail in {
         "riding to target", "waiting for Seikret", "move to a reachable flank"}:
         return "接近/寻路"
-    if cmd in {"guard", "dodge", "tackle", "strafe"} and detail != "make space to heal":
+    if cmd=="strafe" and ("heal" in detail or "drink" in detail):
+        return "撤离恢复"
+    if cmd=="strafe" and (obs(row).get("decision_owner")=="movement" or "reposition" in detail
+            or detail=="move to a reachable flank"):
+        return "接近/寻路"
+    if cmd in {"guard", "dodge", "tackle", "strafe"}:
         return "防守"
-    if cmd in {"attack", "charge", "secondary", "offset", "focus_strike"}:
+    if cmd in {"attack", "charge", "secondary", "offset", "focus_strike","sneak_attack"}:
         return "出招请求"
     if detail in {"holding great sword guard", "defending", "waiting for guard stance", "waiting for defensive cancel window"}:
         return "防守"
@@ -83,15 +100,11 @@ def progress_windows(rows, begin, end):
         t, o = row["elapsed"], obs(row)
         if not begin <= t <= end:
             continue
-        uid = o.get("target_unique_index")
         if not sighting(row) or o.get("loading"):
             current = previous = None
             continue
         hp = o["target_hp"]
-        comparable = previous and t - previous["elapsed"] <= MAX_GAP
-        if comparable:
-            prev_uid = obs(previous).get("target_unique_index")
-            comparable = uid is None or prev_uid is None or uid == prev_uid
+        comparable = previous and linked(previous,row)
         if not comparable or abs(hp - obs(previous)["target_hp"]) > 0.01:
             current = {"first": t, "last": t, "mix": collections.Counter(), "sent": 0}
             windows.append(current)
@@ -120,8 +133,8 @@ def move_samples(rows):
         if not previous:
             record["runs"] += 1
         else:
-            prior_move, before, at = previous
-            fresh = row["elapsed"] - at <= .35 and before.get("target_unique_index") == sample.get("target_unique_index")
+            prior_move, before, earlier = previous
+            fresh = linked(earlier,row,.35)
             restart = numeric(frame) and numeric(before.get("action_frame")) and frame+3 < before["action_frame"]
             if prior_move != move or restart or not fresh:
                 record["runs"] += 1
@@ -133,7 +146,7 @@ def move_samples(rows):
             if fresh and all(numeric(s.get(k)) for k in ("hit_damage", "hit_count") for s in (before, sample)):
                 record["hits"] += max(0, sample["hit_count"]-before["hit_count"])
                 record["damage"] += max(0, sample["hit_damage"]-before["hit_damage"])
-        previous = move, sample, row["elapsed"]
+        previous = move, sample, row
     return attacks
 
 
@@ -171,14 +184,14 @@ def reaction_samples(rows):
     }
     for index, row in enumerate(rows):
         detail = row.get("detail")
-        if detail not in actions or row.get("dispatch") != "sent":
+        if detail not in actions or row.get("dispatch") != "sent" or not sighting(row):
             continue
         first = obs(row)
         seq = []
         for later in rows[index+1:index+30]:
             sample = obs(later)
             if (later["elapsed"] - row["elapsed"] > 1.35 or not later.get("foreground")
-                    or sample.get("target_unique_index") != first.get("target_unique_index")):
+                    or not linked(rows[index+len(seq)],later,.65)):
                 break
             seq.append(sample)
         move = (first.get("action_name") or "").split(".")[-1]
@@ -186,7 +199,7 @@ def reaction_samples(rows):
         requested = (row.get("intent") or {}).get("action")
         if "roar" in detail and any(a.startswith("cDamageEar") for a in actor_moves):
             result = "捂耳"
-        elif requested == "guard" and any(s.get("just_guard_action") and a == "cGuardReaction_Tech" for s, a in zip(seq, actor_moves)):
+        elif requested == "guard" and any(s.get("just_guard_action") and a in ("cGuardReaction_Tech","cGuardReaction_TechMiddle") for s, a in zip(seq, actor_moves)):
             result = "精防成功"
         elif requested == "tackle" and "cTackle" in actor_moves:
             covered = [s["roar_frames_left"] for s, a in zip(seq, actor_moves)
@@ -367,12 +380,257 @@ def opening_wake_lines(name, opening, rounds):
                 feedback = f"#{hit['index']}，{hit['damage']:g} 伤害，{label}，{head}"
             stable = "是" if numeric(w.get("stable")) else "未确认"
             heavy = "已回读" if w["heavy"] else "未回读"
-            status = "，".join(outcomes.get(w[k],w[k]) for k in ("skip","result") if w.get(k)) or "尚无终态"
+            status = "，".join(outcomes.get(w[k],w[k]) for k in ("skip","result") if w.get(k))
+            if not status:
+                status = "已确认首次命中" if hit else "尚无终态"
             lines.append(f"| {w['elapsed']:.2f} 秒 | {stable} | {w['requests']} / {w['consumed']} / {entities} | {heavy} | {feedback} | {status} |")
         lines += ["", "扣包与本猎人的新桶实体分别核对。首个回调要求序号紧接本轮睡稳基线。"
                   "它能确认主猎人对目标产生伤害，动作名本身无法区分剑击与爆炸。"
                   "头部判断依据实际受击关节，或火龙和煌雷龙的普通部位类别及索引。"]
     return lines
+
+
+def king_hunt_metrics(rows):
+    """Foreground evidence for A Silent Flash. Never bridge an unsampled interval."""
+    def pilot(row):
+        quest = row.get("quest") or {}
+        asset = quest.get("asset_id")
+        if asset is None:
+            return obs(row).get("quest_id")==450 and quest.get("mission_id",450)==450
+        return str(asset)=="600100" and obs(row).get("quest_id")==quest.get("mission_id",450)
+
+    def playing(row):
+        o = obs(row)
+        return pilot(row) and o.get("playing") is True and not o.get("loading")
+
+    def valid(row):
+        o = obs(row)
+        return (playing(row) and row.get("foreground") is True and row.get("phase") not in
+                {"idle", "loading", "loot", "rewards", "quest_end", "failed", "complete"}
+                and o.get("target_found") is True and numeric(o.get("target_hp")))
+
+    def identity(row):
+        o = obs(row)
+        uid = o.get("target_unique_index")
+        target = ("uid",uid) if numeric(uid) and uid >= 0 else ("object",o.get("target_object_address"))
+        return row.get("session"),row.get("boot"),o.get("quest_id"),target
+
+    def counters(o):
+        n, d = o.get("hit_count"), o.get("hit_damage")
+        if (o.get("hit_tracking") is True and o.get("hit_hook_ready") is not False and not o.get("hit_hook_error") and
+                numeric(n) and n >= 0 and numeric(d) and d >= 0):
+            return n,d
+
+    started = next((i for i,r in enumerate(rows) if playing(r)), None)
+    if started is None:
+        return None
+    # Use the last live hunter/monster sample or the observed quest end; a
+    # long rewards screen must not reduce a combat rate.
+    stop = next((i for i in range(started,len(rows)) if
+                 (pilot(rows[i]) and (obs(rows[i]).get("ending") or obs(rows[i]).get("success")
+                                      or obs(rows[i]).get("failed") or obs(rows[i]).get("result")
+                                      or (valid(rows[i]) and obs(rows[i])["target_hp"] <= 0)))
+                 or rows[i].get("phase") in {"quest_end","rewards","failed","complete"}), None)
+    if stop is None:
+        stop = max(i for i in range(started,len(rows)) if playing(rows[i]))
+    data = rows[started:stop+1]
+    if not any(valid(r) for r in data):
+        return None
+    contact = next((r["elapsed"] for r in data if valid(r) and obs(r).get("in_combat") is True
+                    and numeric(obs(r).get("distance")) and obs(r)["distance"] <= 35), None)
+
+    def window(start, end):
+        s = {"start":start,"end":end,"span":max(0,end-start),"coverage":0.0,"callback_time":0.0,
+             "health_time":0.0,"stun_time":0.0,"ear_time":0.0,"stun_coverage":0.0,
+             "hits":0,"damage":0.0,"drops":0,"hp_lost":0.0,"largest":None,
+             "baseline":None,"callback_segments":0,"counter_resets":0}
+        previous_counter_pair = False
+        for a,b in zip(data,data[1:]):
+            t0,t1=a["elapsed"],b["elapsed"]
+            dt=t1-t0
+            if (t0 < start or t1 > end or not 0 < dt <= .65+1e-9
+                    or not valid(a) or not valid(b) or identity(a) != identity(b)
+                    or identity(a)[-1][1] is None):
+                previous_counter_pair=False
+                continue
+            x,y=obs(a),obs(b)
+            s["coverage"] += dt
+            ac,bc=counters(x),counters(y)
+            if ac and bc:
+                dn,dd=bc[0]-ac[0],bc[1]-ac[1]
+                if (dn==0 and dd==0) or (dn>0 and dd>0):
+                    if not previous_counter_pair:
+                        s["callback_segments"] += 1
+                        if s["baseline"] is None:
+                            s["baseline"] = {"at":t0,"count":ac[0],"damage":ac[1]}
+                    previous_counter_pair=True
+                    s["hits"]+=dn
+                    s["damage"]+=dd
+                    s["callback_time"]+=dt
+                else:
+                    s["counter_resets"] += int(dn<0 or dd<0)
+                    previous_counter_pair=False
+            else:
+                previous_counter_pair=False
+            if numeric(x.get("health")) and numeric(y.get("health")) and min(x["health"],y["health"])>=0:
+                s["health_time"] += dt
+                lost=x["health"]-y["health"]
+                if lost >= 10:
+                    s["drops"]+=1
+                    s["hp_lost"]+=lost
+                    if not s["largest"] or lost>s["largest"]["lost"]:
+                        s["largest"] = {"at":t1,"lost":lost,"before":x["health"],"after":y["health"],
+                            "action_before":x.get("action_name"),"action_after":y.get("action_name"),
+                            "cap_fell":numeric(x.get("max_health")) and numeric(y.get("max_health"))
+                                       and y["max_health"]<x["max_health"]}
+            if x.get("hunter_action_name") or isinstance(x.get("damage_action"),bool):
+                s["stun_coverage"]+=dt
+                action=(x.get("hunter_action_name") or "").rsplit(".",1)[-1]
+                if actor(a)=="受击硬直" or (x.get("damage_action") is True and not action.startswith(("cDie","cRespawn"))):
+                    s["stun_time"]+=dt
+                    if action.startswith("cDamageEar"):
+                        s["ear_time"]+=dt
+        return s
+
+    end=data[-1]["elapsed"]
+    return {"full":window(data[0]["elapsed"],end),
+            "first90":window(contact,min(end,contact+90)) if contact is not None else None}
+
+
+def king_hunt_lines(name, summary):
+    lines=["",f"### 无言的闪光 · 前台实战 {name[-6:]}","",
+           "| 区间（控制器秒） | 有效相邻样本覆盖 | 主猎人回调增量 | 回调覆盖 / 每分钟伤害 | 明显掉血（次数 / 合计） | 受击硬直（含捂耳） |",
+           "| --- | ---: | ---: | ---: | ---: | ---: |"]
+    notes=[]
+    for title,s in (("接敌首 90 秒",summary["first90"]),("本场记录",summary["full"])):
+        if s is None: continue
+        frac=100*s["coverage"]/s["span"] if s["span"]>0 else 0
+        output=(f"{s['hits']:.0f} 中 / {s['damage']:.1f}" if s["callback_time"]>0 else "无可比回调")
+        rate=(f"{s['callback_time']:.1f} s / {s['damage']*60/s['callback_time']:.1f}" if s["callback_time"]>0 else "—")
+        hp=f"{s['drops']} / {s['hp_lost']:.1f} HP" if s["health_time"]>0 else "体力不可比"
+        stun=f"{s['stun_time']:.1f} s（捂耳 {s['ear_time']:.1f} s）" if s["stun_coverage"]>0 else "无动作读数"
+        lines.append(f"| {title} {s['start']:.2f}–{s['end']:.2f} | {s['coverage']:.1f}/{s['span']:.1f} s（{frac:.1f}%） | {output} | {rate} | {hp} | {stun} |")
+        drop=s["largest"]
+        if drop:
+            before=(drop["action_before"] or "未知").rsplit(".",1)[-1]
+            after=(drop["action_after"] or "未知").rsplit(".",1)[-1]
+            action=before if before==after else before+" → "+after
+            notes.append(f"- {title}最大一次掉血在 {drop['at']:.2f} 秒，从 {drop['before']:.1f} 降至 {drop['after']:.1f} HP（−{drop['lost']:.1f}）。同期怪物动作 {action}。"
+                         +("此时体力上限也下降。" if drop["cap_fell"] else ""))
+        b=s["baseline"]
+        if b:
+            notes.append(f"- {title}首段回调基线在 {b['at']:.2f} 秒，为 {b['count']:.0f} 中 / {b['damage']:.1f} 伤害。共 {s['callback_segments']} 段连续回调，体力可比 {s['health_time']:.1f} 秒，动作可读 {s['stun_coverage']:.1f} 秒。")
+        elif s["health_time"]>0 or s["stun_coverage"]>0:
+            notes.append(f"- {title}体力可比 {s['health_time']:.1f} 秒，动作可读 {s['stun_coverage']:.1f} 秒。")
+    lines.extend(["",*notes,"",
+        "整场从日志首次观察到任务进行时起，止于任务结束信号或最后一次进行中读数。首 90 秒从前台首次确认目标、交战且距离不超过 35 米时起。"
+        "只比较前台同目标、同会话且相邻不超过 0.65 秒的两条记录。缺读、切后台、回调回零后重新取基线，首条累计值不计作新伤害。",
+        "主猎人伤害取对该目标的回调差值，每分钟伤害按回调可比时长计算。明显掉血统计相邻体力净下降至少 10 点，每段观测的硬直按前一条动作累计。怪物动作仅供定位，无法单凭同时出现确认伤害来源。"])
+    return lines
+
+
+def execution_review(rows):
+    """Summarize emitted controls separately from physical readback."""
+    count=collections.Counter()
+    shots={}
+    sharp={}
+    for r in rows:
+        if r.get("foreground") is not True:continue
+        o=obs(r)
+        if o.get("quest_id")!=450 or o.get("loading"):continue
+        identity=(r.get("boot"),r.get("session"),o.get("target_unique_index"))
+        count["skips"]+=r.get("skipped_statuses",0)
+        if o.get("target_found"):count["frames"]+=1
+        roll=o.get("roll_sheathe")
+        cmd=r.get("intent") or {}
+        a=cmd.get("action")
+        if r.get("dispatch")=="sent":
+            if a=="guard" and cmd.get("storm_guard"):count["storm_sent"]+=1
+            if a=="secondary" and cmd.get("leap"):count["leap"]+=1
+            if a=="focus_strike":count["pierce"]+=1
+            if o.get("early_chain"):count["early_chain"]+=1
+            if o.get("early_draw"):count["early_draw"]+=1
+            if o.get("approach_prediction"):count["steered"]+=1
+            if (o.get("ride_orbit") or {}).get("mode")=="land":count["land"]+=1
+            if roll:count["allow" if roll.get("allowed") else "protect"]+=1
+            if a=="offset":count["offset"]+=1
+            if a=="attack" and cmd.get("offset_follow"):count["follow_sent"]+=1
+            if a in ("attack","charge","focus_strike","secondary"):
+                point=o.get("aim_decision") or {}
+                if point.get("prediction"):count["lead"]+=1
+                if point.get("reranked") and point.get("applied"):count["rerank"]+=1
+                if point.get("draw_lead") is not None:count["direction"]+=1
+            if o.get("glide_path") and a in ("dodge","strafe"):count["glide"]+=1
+            if o.get("ground_escape") and a in ("dodge","strafe","guard"):count["current"]+=1
+            if o.get("offline_notice") and a=="confirm":count["notices"]+=1
+        storm=o.get("storm_result")
+        if storm and storm.get("result") and numeric(storm.get("request")):
+            key=("storm",identity,storm["request"])
+            if not count[key]:
+                count[key]=1
+                count["storm_"+storm["result"]]+=1
+                if storm.get("after_offset") and storm["result"]=="perfect":count["post_perfect"]+=1
+        special=o.get("finisher_result") or {}
+        if special.get("kind") in {"leap","pierce"} and numeric(special.get("at")):
+            for confirmed in (["contact","reaction"] if special["state"]=="reaction" else [special["state"]]):
+                key=("finisher",identity,special["at"],confirmed)
+                if not count[key]:
+                    count[key]=1
+                    count[special["kind"]+"_"+confirmed]+=1
+        response=o.get("offset_response") or {}
+        if response.get("changed") and response.get("proof"):
+            if response.get("state")=="follow_observed":count["follow_seen"]+=1
+            age=response.get("age")
+            if numeric(age) and numeric(r.get("observed_at")):
+                count[("counter",identity,round(r["observed_at"]-age,3))]=1
+        if o.get("rail_sensor_error") or o.get("ground_sensor_error"):count["error"]+=1
+        ev=o.get("rail_events") or {}
+        beam=ev.get("beam") or {}
+        if numeric(beam.get("at")):
+            key=identity,beam["at"]
+            s=shots.setdefault(key,{})
+            if beam.get("contact"):s["contact"]=True
+            if numeric(o.get("rail_warning_error")):s["error"]=o["rail_warning_error"]
+        if (r.get("item_request") or {}).get("name")=="whetstone":
+            req=r["item_request"]
+            req["accepted"]=req.get("accepted") is True or (a=="use_selected" and r.get("dispatch")=="sent")
+            if req["accepted"]:count["stone"]+=1
+        job=o.get("sharpening") or {}
+        if job.get("state") in ("confirmed","unconfirmed") and numeric(job.get("elapsed")) and numeric(r.get("observed_at")):
+            at=round(r["observed_at"]-job["elapsed"],3)
+            sharp[at]=dict(verified=job["state"]=="confirmed",**job)
+    offsets=sum(1 for key in count if isinstance(key,tuple) and key[0]=="counter")
+    errors=[s["error"] for s in shots.values() if "error" in s]
+    lines=[]
+    if any(count[k] for k in ("lead","glide","allow","protect","offset","stone","current","notices",
+                              "storm_sent","leap","pierce","steered","early_draw","early_chain")) or shots:
+        lines=["### 选点、收刀与近身雷炮","",
+               f"- 有历史轨迹可查的进攻派发 {count['lead']} 次，其中改选部位 {count['rerank']} 次，修正拔刀方向 {count['direction']} 次。"
+               f"俯冲路径参与 {count['glide']} 次走位或翻滚。次数按按键派发计。",
+               f"- 滚中允许收刀 {count['allow']} 次，保留防御取消 {count['protect']} 次。"
+               f"地面放电影响 {count['current']} 次走位或防御。",
+               f"- 抵消上捞派发 {count['offset']} 次，有成功证据 {offsets} 次。追击派发 {count['follow_sent']} 次，"
+               f"追击动作回读 {count['follow_seen']} 次。"]
+        if count["steered"] or count["early_draw"] or count["early_chain"]:
+            lines.append(f"- 接近阶段预先修正转向 {count['steered']} 次，提前拔刀 {count['early_draw']} 次，"
+                         f"提前衔接连段 {count['early_chain']} 次，绕行后主动下鸟 {count['land']} 次。")
+        if count["storm_sent"]:
+            lines.append(f"- 为延迟放电派发格挡 {count['storm_sent']} 次。精防动作与标志同时出现 {count['storm_perfect']} 次，"
+                         f"普通格挡反应 {count['storm_guarded']} 次，仅举剑 {count['storm_stance_only']} 次，"
+                         f"受击中断 {count['storm_interrupted']} 次。上捞后精防 {count['post_perfect']} 次。"
+                         "只描述窗口内的反应，无法排除同时接触的其他伤害。")
+        if count["leap"] or count["pierce"]:
+            lines.append(f"- 飞身跃入横扫斩请求 {count['leap']} 次，确认命中 {count['leap_contact']} 段，随后硬直 {count['leap_reaction']} 段。"
+                         f"集中贯穿斩输入 {count['pierce']} 次，确认命中 {count['pierce_contact']} 段，随后硬直 {count['pierce_reaction']} 段。"
+                         "同一段可能包含补按或多次命中。")
+        if shots:
+            text=(f"- 近身雷炮发射事件 {len(shots)} 次，读到地形接触坐标 {sum(bool(s.get('contact')) for s in shots.values())} 次。")
+            if errors:text+=f"预警与发射均有坐标 {len(errors)} 次，差距中位数 {statistics.median(errors):.2f} 米。"
+            lines.append(text)
+        lines.extend([f"- 骑乘磨刀请求 {count['stone']} 次，斩味恢复 {sum(j['verified'] for j in sharp.values())} 次。"
+                      f"识别并派发离线提示关闭 {count['notices']} 次。",
+                      f"- 序号跳过 {count['skips']} 帧，传感器报错 {count['error']} 条。缺帧可能来自状态发布或采样间隔，不能据此推算漏按键数。"])
+    return lines,sharp
 
 
 def summarize(path, seconds):
@@ -386,9 +644,10 @@ def summarize(path, seconds):
     start = next((i for i, r in enumerate(rows) if sighting(r) and obs(r).get("in_combat") is True
                   and numeric(obs(r).get("distance")) and obs(r)["distance"] <= 35), None)
     opening, wakes = opening_and_wakes(rows)
+    king = king_hunt_metrics(rows)
     if start is None:
-        if opening or wakes:
-            return {"name":path.stem,"opening_only":True,"opening":opening,"wakes":wakes}
+        if opening or wakes or king:
+            return {"name":path.stem,"opening_only":True,"opening":opening,"wakes":wakes,"king":king}
         return None
     begin = rows[start]["elapsed"]
     terminal = next((r["elapsed"] for r in rows[start:] if r.get("phase") in {"complete", "failed"}
@@ -398,8 +657,8 @@ def summarize(path, seconds):
     states, decisions, dispatch, near = (collections.Counter() for _ in range(4))
     damage, longest = 0.0, (0.0, begin, begin)
     prior = rows[start-1] if start else None
-    last_hp = obs(prior).get("target_hp") if prior and sighting(prior) and begin-prior["elapsed"] <= MAX_GAP else None
-    last_time, stable_from = begin, None
+    last_hp = obs(prior).get("target_hp") if prior and linked(prior,rows[start]) else None
+    stable_from = None
     for index, row in enumerate(selected):
         t = row["elapsed"]
         following = selected[index + 1]["elapsed"] if index + 1 < len(selected) else end
@@ -421,10 +680,10 @@ def summarize(path, seconds):
         if row.get("intent"):
             dispatch[row.get("dispatch") or "unknown"] += 1
         if not sighting(row):
-            last_hp, stable_from, last_time = None, None, t
+            last_hp, stable_from = None, None
             continue
         hp = obs(row)["target_hp"]
-        contiguous = last_hp is not None and t - last_time <= MAX_GAP
+        contiguous = last_hp is not None and linked(rows[start+index-1], row)
         if contiguous and hp < last_hp:
             damage += last_hp - hp
         if not contiguous or stable_from is None or abs(hp - last_hp) > 0.01:
@@ -432,7 +691,7 @@ def summarize(path, seconds):
         span = t - stable_from
         if span > longest[0]:
             longest = (span, stable_from, t)
-        last_hp, last_time = hp, t
+        last_hp = hp
     window = [r for r in selected if longest[1] <= r["elapsed"] <= longest[2]]
     mix = collections.Counter()
     idle_orders = 0.0
@@ -444,21 +703,26 @@ def summarize(path, seconds):
     dist = [obs(r)["distance"] for r in window if numeric(obs(r).get("distance"))]
     arrival = next((i for i, r in enumerate(rows) if sighting(r) and obs(r).get("mounted") is False
                     and numeric(obs(r).get("distance")) and obs(r)["distance"] <= 16), start)
-    first_input = next((r for r in rows[arrival:] if decision(r) == "出招请求"), None)
-    first_attack = next((r for r in rows[arrival:] if actor(r) == "攻击动作"), None)
+    first_input = next((r for r in rows[arrival:] if sighting(r) and decision(r) == "出招请求"
+                        and r.get("dispatch")=="sent"), None)
+    first_attack = next((r for r in rows[arrival:] if sighting(r) and actor(r) == "攻击动作"), None)
     first_drop = next((r for p, r in zip(rows[arrival:], rows[arrival+1:])
-                       if sighting(p) and sighting(r) and r["elapsed"] - p["elapsed"] <= MAX_GAP
+                       if linked(p,r)
                        and obs(r)["target_hp"] < obs(p)["target_hp"] - 0.01), None)
     intents = sum(dispatch.values())
     wheel = sum((r.get("intent") or {}).get("action") == "next_item" and r.get("dispatch") == "sent"
                 for r in rows)
+    execution,sharp=execution_review(rows)
     requests = {r["item_request"]["at"]: r["item_request"] for r in rows
                 if (r.get("item_request") or {}).get("at") is not None}
     receipts = {r["last_item"]["at"]: r["last_item"] for r in rows
                 if (r.get("last_item") or {}).get("at") in requests}
+    for t,req in requests.items():
+        if req.get("name")=="whetstone" and round(t,3) in sharp:
+            receipts[t]=sharp[round(t,3)]
     final_obs = [obs(row) for row in rows if sighting(row)]
-    return dict(name=path.stem, opening=opening, wakes=wakes, quest=rows[start].get("quest"), moves=move_samples(rows), flashes=list(flash_samples(rows)),
-                reactions=list(reaction_samples(rows)), forecasts=forecast_results(rows),
+    return dict(name=path.stem, opening=opening, wakes=wakes, king=king, quest=rows[start].get("quest"), moves=move_samples(rows), flashes=list(flash_samples(rows)),
+                reactions=list(reaction_samples(rows)), forecasts=forecast_results(rows),execution=execution,
                 target_start=final_obs[0]["target_hp"], target_last=final_obs[-1]["target_hp"],
                 hit_count=max((o.get("hit_count") or 0 for o in final_obs), default=0),
                 hunter_damage=max((o.get("hit_damage") or 0 for o in final_obs), default=0),
@@ -484,9 +748,13 @@ def report(paths, seconds):
         loot = latest["loot"] or {}
         outcome = {"complete":"已通关并完成结算", "failed":"任务失败",
                    "unconfirmed":"未确认通关", "blocked":"运行中止"}.get(latest["final_phase"], "未记录终局")
+        damage_line = f"主猎人命中回调累计 {latest['hit_count']} 次，共 {latest['hunter_damage']:.1f} 伤害。"
+        if latest.get("king"):
+            full=latest["king"]["full"]
+            damage_line=(f"连续可比的前台主猎人回调增加 {full['hits']:.0f} 中、{full['damage']:.1f} 伤害。"
+                         if full["callback_time"]>0 else "缺少可比较的前台主猎人伤害回调。")
         lines += [f"**{goal.get('title', '无言的闪光')}** · {latest['name']} · {outcome}", "",
-                  f"目标血量从 {latest['target_start']:.1f} 到最后读数 {latest['target_last']:.1f}。"
-                  f"主猎人命中回调累计 {latest['hit_count']} 次，共 {latest['hunter_damage']:.1f} 伤害。"]
+                  f"目标血量从 {latest['target_start']:.1f} 到最后读数 {latest['target_last']:.1f}。"+damage_line]
         if result:
             lines += ["", f"结算记录显示 {result.get('members', '未知')} 名猎人，"
                       f"任务用时 {(result.get('clear_time_ms') or 0)/1000:.2f} 秒，"
@@ -494,6 +762,7 @@ def report(paths, seconds):
             for mode, claim in (loot.get("claims") or {}).items():
                 label = "鉴定" if mode == "JUDGE" else "任务奖励"
                 lines.append(f"{label}共 {claim.get('initial', '未知')} 栏，待领取 {claim.get('remaining', '未知')} 栏。")
+        if latest["execution"]:lines+=["",*latest["execution"]]
         attempted, matched, leads = latest["forecasts"]
         if attempted:
             lines += ["", "### 动作衔接预测", "",
@@ -525,6 +794,9 @@ def report(paths, seconds):
                 lines.append(f"| {t:.2f} 秒 | {'已确认' if count else '未确认'} | {elapsed} | {damage:.1f} |")
         lines.append("")
     for _, sample in summaries:
+        if sample and sample.get("king"):
+            lines.extend(king_hunt_lines(sample["name"],sample["king"]))
+            lines.append("")
         if sample and (sample["opening"] or sample["wakes"]):
             lines.extend(opening_wake_lines(sample["name"],sample["opening"],sample["wakes"]))
             lines.append("")
@@ -601,7 +873,7 @@ def report(paths, seconds):
         lines += ["", f"## 最近记录 {s['name'][-6:]} 的到场与第一次出手", "",
                   f"首次在地面进入目标根节点 16 米内为 {s['arrival']:.3f} 秒。"
                   "这是几何到场点。游戏的交战标志可能更晚。", ""]
-        for label, key in (("首个出招意图", "first_input"), ("首个实际攻击动作", "first_attack"),
+        for label, key in (("首次已派发进攻", "first_input"), ("首个实际攻击动作", "first_attack"),
                            ("首次目标掉血", "first_drop")):
             row = s[key]
             suffix = "未观测到"

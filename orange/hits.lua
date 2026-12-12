@@ -1,6 +1,7 @@
 -- Count damage notifications from the local hunter to the matching quest target.
 -- playHitMarkEffect receives the calculated damage and HitInfo together.
 local Hits = {}
+local Wake = require("orange.wakeup")
 local mission_id, species, rank
 local installed, hook_error = false, nil
 local tracking, unique, sample_time, inside = nil, nil, 0, false
@@ -160,7 +161,7 @@ function Hits.observe(obs)
     end
     obs.hit_tracking = tracking ~= nil
     local move = (obs.action_name or ""):match("([%w_]+)$")
-    if tracking and obs.motion_bank_id==4 and obs.motion_id==40
+    if tracking and Wake.loop(obs)
         and (move=="cDamageSleep" or move=="cToDamageSleepFallDown") then
         if sleep_target ~= tracking then sleep_hit = nil end
         sleep_target, sleep_anatomy = tracking, obs.target_anatomy

@@ -63,11 +63,12 @@ end
 local function steer(p, q)
     if not p or not q then return end
     local x, y, z = q.x-p.x, q.y-p.y, q.z-p.z
-    local d = math.sqrt(x*x+y*y+z*z)
+    local flat=math.sqrt(x*x+z*z)
+    local d = math.sqrt(flat*flat+y*y)
     local mat = call(sdk.get_primary_camera(), "get_WorldMatrix")
-    if not mat then return d end
+    if not mat then return d,nil,flat,y end
     local fx, fz = -mat[2].x, -mat[2].z
-    return d, math.deg(math.atan(fx*z-fz*x, fx*x+fz*z))
+    return d, math.deg(math.atan(fx*z-fz*x, fx*x+fz*z)),flat,y
 end
 
 function Loot:carve(now, obs, gui, director)
@@ -135,11 +136,23 @@ function Loot:carve(now, obs, gui, director)
         local ok, converted=pcall(function() if type(point.x)=="number" and type(point.y)=="number" and type(point.z)=="number" then return point end end)
         if ok and converted then v=converted end
     end
-    local d, b = steer(obs.player_position,v)
-    r.carcass_distance = d
+    local d,b,flat,dy=steer(obs.player_position,v)
+    r.carcass_distance,r.horizontal,r.height_delta=d,flat,dy
+    if flat then r.nearest_horizontal=math.min(r.nearest_horizontal or flat,flat) end
     local identified = (self.uid ~= nil or self.address ~= nil) and self.goal.quest_target_count ~= 4
-    local at_body = identified and d and d <= 1.25 and obs.drawn == false and obs.mounted == false
+    -- 0c9c62: the assigned corpse pivot was ~2 m below the floor.
+    -- Horizontal error reached 3 cm, but 3D range never reached 1.25 m.
+    -- Keep a height gate so a carcass on another ledge cannot qualify.
+    local at_body = identified and flat and flat<=1.25 and math.abs(dy)<=2.8
+        and obs.drawn==false and obs.mounted==false
     if prompt or at_body then
+        if at_body and not prompt and (self.prompt_attempts or 0)>=2 and r.carve_requests<7
+            and (r.repositions or 0)<2 then
+            r.repositions=(r.repositions or 0)+1
+            self.next_input,self.prompt_attempts=now+.65,0
+            return "loot","Reposition beside the same carcass",
+                {action="strafe",direction=r.repositions==1 and "right" or "left",duration=.22},r
+        end
         if (self.prompt_attempts or 0)>=3 or r.carve_requests>=7 then
             return "loot","Waiting for a confirmed carve",nil,r
         end
@@ -149,7 +162,7 @@ function Loot:carve(now, obs, gui, director)
         r.access_proof=prompt and "carve_prompt" or "tracked_dead_and_carvable"
         return "loot", "Interact with the assigned carcass", {action="confirm",duration=1.25}, r
     end
-    if d and b and d>1.1 then
+    if flat and b and flat>1.1 then
         self.next_input=now+0.18
         if math.abs(b)>30 then return "loot","Facing the carcass",{action="turn",degrees=b},r end
         return "loot","Approaching the carve prompt",{action="approach",duration=0.16,steer_degrees=b},r

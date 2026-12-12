@@ -2,6 +2,7 @@
 -- module does not register callbacks, press inputs, or retain character refs.
 local Training = {}
 local cancel_windows = require("orange.cancel_windows")
+local gs_sensor=require("orange.gs_sensor")
 
 local function call(o, method, ...)
     if o == nil then return nil end
@@ -287,6 +288,7 @@ function Training.sample(cancel_target)
         obs.just_charge = call(handling, "isJustChargeTiming")
         obs.max_charge = call(handling, "isMaxCharge")
         if type(cancel_target) == "string" then specific_cancel(obs, hunter, cancel_target) end
+        gs_sensor.sample(obs,hunter,true)
     end
     local stamina = call(hunter, "get_HunterStamina")
     obs.stamina, obs.max_stamina = call(stamina, "get_Stamina"), call(stamina, "get_MaxStamina")

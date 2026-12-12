@@ -56,7 +56,7 @@ assert(camp.choose(obj({get_MissionId=76,getStage=0}),base,normal)==base)
 -- Exercise the same sample entry point that the runner calls. A frog without
 -- an active wound or weak point uses its own body/root, never Rey Dau joints.
 package.loaded["orange.items"]={available=function()return {} end}
-package.loaded["orange.threats"]={sample=function()end}
+package.loaded["orange.threats"]={sample=function()end,reset=function()end}
 package.loaded["orange.cancel_windows"]={pre=function()end}
 local sampled_quest=76
 local asked_for_joint=false
