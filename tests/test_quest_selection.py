@@ -19,7 +19,15 @@ class QuestSelection(unittest.TestCase):
         arena = bot.matching(self.quests, "龙谷遗址")
         self.assertIn("620011", [q["asset_id"] for q in arena])
         self.assertTrue(all(q["stage_symbol"] == "ST401" for q in arena))
+        self.assertEqual(bot.matching(self.quests, "Wounded Hollow"), arena)
         self.assertTrue(bot.select_quest(self.quests, "109005")["training_only"])
+
+    def test_default_picker_prompts_are_english(self):
+        output = io.StringIO()
+        with redirect_stdout(output), patch("builtins.input", return_value="q") as read_input:
+            self.assertIsNone(bot.pick_quest(self.quests))
+        self.assertIn("Enter a quest ID", output.getvalue())
+        self.assertIn("Quest [Enter for 600100", read_input.call_args.args[0])
 
     def test_keywords_and_ambiguous_names_do_not_start_a_hunt(self):
         with redirect_stdout(io.StringIO()):

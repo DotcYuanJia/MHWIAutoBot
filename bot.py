@@ -1,4 +1,4 @@
-"""选择一场离线狩猎，自动接单、追踪、战斗和结算。"""
+"""Run one offline solo hunt: accept the quest, track the target, fight, and claim rewards."""
 import argparse
 import ctypes
 import json
@@ -86,13 +86,13 @@ def write(path, data):
 def catalog():
     document = read(ROOT / "orange" / "quests.json")
     if document.get("schema") != 1 or not document.get("quests"):
-        raise SystemExit("任务目录缺失或版本不匹配，请检查 orange/quests.json。")
+        raise SystemExit("Quest catalog is missing or uses an unsupported version. Check orange/quests.json.")
     return document
 
 
 def matching(quests, query):
     key = query.strip().casefold()
-    if key == "龙谷遗址":
+    if key in {"wounded hollow", "龙谷遗址"}:
         key = "st401"
     return [q for q in quests if any(key in str(q.get(field, "")).casefold()
                                      for field in ("asset_id", "title", "enemy_name", "stage_symbol"))]
@@ -100,8 +100,8 @@ def matching(quests, query):
 
 def show_quests(choices):
     for q in choices:
-        note = "（仅首只训练）" if q.get("training_only") else ""
-        arena = "龙谷遗址" if q["stage_symbol"] == "ST401" else q["stage_symbol"]
+        note = " (training only: first target)" if q.get("training_only") else ""
+        arena = "Wounded Hollow" if q["stage_symbol"] == "ST401" else q["stage_symbol"]
         print(f"{q['asset_id']}  ★{q['stars']}  {q['title']}  ·  {q['enemy_name']}  ·  {arena}{note}")
 
 
@@ -111,15 +111,15 @@ def select_quest(quests, selector):
     if len(exact) == 1:
         return exact[0]
     show_quests(exact or matching(quests, key)[:12])
-    raise SystemExit("请用唯一的完整任务名或任务编号指定一场狩猎。")
+    raise SystemExit("Specify a single quest by ID or its exact Chinese title.")
 
 
 def pick_quest(quests):
     default = select_quest(quests, DEFAULT_QUEST)
-    print("输入任务编号或完整名称即可开始。也可按怪物名或任务关键词查找，输入 ? 查看全部，q 退出。")
+    print("Enter a quest ID or its exact Chinese title to start. Search by keyword, enter ? to list all quests, or q to quit.")
     while True:
         try:
-            key = input(f"任务 [回车选择{default['title']}] > ").strip()
+            key = input(f"Quest [Enter for {default['asset_id']} - {default['title']}] > ").strip()
         except (EOFError, KeyboardInterrupt):
             return None
         if not key:
@@ -133,7 +133,7 @@ def pick_quest(quests):
         if choices:
             show_quests(choices)
         else:
-            print("没有匹配的单怪任务，请换一个关键词。")
+            print("No matching single-target quests. Try another keyword or a quest ID.")
 
 
 def install(game, data):
@@ -162,16 +162,16 @@ def run(game, data, operation="hunt", quest=None, resume=False):
         raise SystemExit("Install the updated scripts and reset REFramework scripts before standalone restock.")
     if operation in {"hunt", "check", "drill"}:
         if initial.get("quest_protocol") != 1:
-            raise SystemExit("请先运行 python bot.py install，再在 REFramework 中重载脚本。")
+            raise SystemExit("Run python bot.py install, then reload the scripts in REFramework.")
         if quest is None:
             quest = select_quest(catalog()["quests"], DEFAULT_QUEST)
         installed = read(data / "quests.json")
         if installed.get("schema") != 1 or quest not in installed.get("quests", []):
-            raise SystemExit("游戏目录中的任务与项目不一致，请安装并重载最新版。")
+            raise SystemExit("The installed quest catalog does not match this project. Reinstall and reload the scripts.")
         if operation == "hunt" and quest.get("training_only"):
-            raise SystemExit("该任务仅支持龙谷遗址实战采样，请使用 drill。")
+            raise SystemExit("This quest is for Wounded Hollow training only. Use drill.")
         if operation == "drill" and quest["stage_symbol"] != "ST401":
-            raise SystemExit("drill 仅用于龙谷遗址的委托。")
+            raise SystemExit("drill is only available for Wounded Hollow quests.")
     controller = Executor(game / "MonsterHunterWilds.exe")
     # b054e0: three counts per requested degree turned this camera only
     # 0.31 degrees. Correct most of the error and re-read bearing each tick.
@@ -187,10 +187,10 @@ def run(game, data, operation="hunt", quest=None, resume=False):
     folder.mkdir(exist_ok=True)
     trace = folder / (time.strftime("%Y%m%d-%H%M%S") + "-" + session[:6] + ".jsonl")
     cmd = {"boot": initial["boot"], "session": session, "operation": operation, "resume": resume}
-    task = "营地补给"
+    task = "Camp restock"
     if quest:
         cmd["quest"] = quest["asset_id"]
-        label = {"check": "查询", "hunt": "离线狩猎", "drill": "龙谷遗址实战采样"}[operation]
+        label = {"check": "Quest check", "hunt": "Offline hunt", "drill": "Wounded Hollow drill"}[operation]
         task = f"{label} · {quest['title']} · {quest['enemy_name']}"
     print(f"{task}. Focus the game. F8 stops input. Log: {trace}", flush=True)
     last_seq, last_phase, last_detail, last_record = -1, "", "", 0
@@ -267,28 +267,28 @@ def run(game, data, operation="hunt", quest=None, resume=False):
             review = trace.with_suffix(".md")
             try:
                 review.write_text(report([trace], 90), encoding="utf-8")
-                print(f"训练复盘已生成 {review}")
+                print(f"Drill report saved to {review}")
             except (OSError, ValueError) as exc:
-                print(f"复盘生成失败，原始记录在 {trace}。{exc}", file=sys.stderr)
+                print(f"Could not generate the drill report. Raw log: {trace}. {exc}", file=sys.stderr)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["install", "list", "pick", "check", "run", "drill", "restock", "status", "stop"])
-    parser.add_argument("--quest", help="任务编号或完整中文名。list 支持按关键词筛选。")
-    parser.add_argument("--resume", action="store_true", help="仅接管已在进行的指定任务")
+    parser.add_argument("--quest", help="Quest ID or exact Chinese title. Use a keyword with list.")
+    parser.add_argument("--resume", action="store_true", help="Resume only the specified quest if it is already in progress.")
     parser.add_argument("--game", type=Path, default=DEFAULT_GAME)
     args = parser.parse_args()
     if args.resume and args.command not in {"run", "drill"}:
-        parser.error("--resume 适用于 run 和 drill")
+        parser.error("--resume applies only to run and drill")
     if args.quest is not None and args.command not in {"list", "check", "run", "drill"}:
-        parser.error("--quest 适用于 list、check、run 和 drill")
+        parser.error("--quest applies only to list, check, run, and drill")
     game = args.game.resolve()
     data = game / "reframework" / "data" / "OrangeAutoBot"
     if args.command == "list":
         choices = matching(catalog()["quests"], args.quest or "")
         show_quests(choices)
-        print(f"共 {len(choices)} 条。可用性以游戏内存档和活动状态为准。")
+        print(f"{len(choices)} matching quests. Availability depends on your save and in-game events.")
     elif args.command == "install":
         install(game, data)
     elif args.command == "status":

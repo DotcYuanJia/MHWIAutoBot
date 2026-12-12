@@ -96,7 +96,7 @@ local function check(goal)
     -- convenience flags also matched ordinary EM_BOSS_HUNTING missions.
     local reason = ValueType.new(sdk.find_type_definition("System.Int32"))
     if not static("app.QuestUtil","checkAcceptable(System.Int32, app.cActiveQuestData)",reason:get_address(),quest) then
-        if reason.m_value == 32768 then return nil, "前置任务尚未满足 · " .. goal.title end
+        if reason.m_value == 32768 then return nil, "Quest prerequisites are not met: " .. goal.title end
         return nil, "Game rejected quest, reason " .. tostring(reason.m_value)
     end
     return quest,goal.title
