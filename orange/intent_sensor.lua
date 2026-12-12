@@ -1,6 +1,7 @@
 -- Native next-action observations for the one tracked enemy. No callbacks,
 -- control requests, behavior-tree traversal or retained game objects.
 local Intent = {}
+local slot=require("orange.em_slot").read
 local watch
 local conditions, signs
 local interval, max_gap = 0.05, 0.20
@@ -70,7 +71,7 @@ function Intent.conditions(browser,em,obs,now)
         conditions=w
     end
     if w.snapshot and now-w.at<0.10 then obs.enemy_state=w.snapshot;return end
-    local code=call(em,"get_StateSignActionType")
+    local code=slot(em,"StateSignActionType")
     local angry=call(browser,"get_IsAngry")
     local combat=call(browser,"get_IsCombatPlNotDummy")
     local blinded=call(browser,"get_IsFlash")
@@ -81,9 +82,9 @@ function Intent.conditions(browser,em,obs,now)
     if w.angry==false and angry==true then w.angry_at=now end
     if w.combat==false and combat==true then w.combat_at=now end
     if w.blinded==false and blinded==true then w.flash_at=now end
-    local module=call(em,"get_Conditions")
-    local rage=call(module,"get_Angry")
-    local flash=call(module,"get_Flash")
+    local module=slot(em,"Conditions")
+    local rage=slot(module,"Angry")
+    local flash=slot(module,"Flash")
     local value={sample_at=now,sign_id=code,sign_name=name,last_sign_edge=w.edge,
         angry=angry,angry_started_at=w.angry_at,angry_value_rate=call(browser,"get_AngryValueRate"),
         angry_timer=call(browser,"get_AngryTimer"),angry_value=call(rage,"get_Value"),
@@ -145,12 +146,12 @@ function Intent.observe(enemy,em,obs,now)
         data.next_name,data.next_category,data.next_index=name,nc,ni
         data.first_seen=w.pending.since
         data.state=requested==true and "change_requested" or "next_entry"
-        local args=call(em,"get_ActionArgument")
-        data.request_in_action=call(args,"get_IsRequestActionInAction")
+        local args=slot(em,"ActionArgument")
+        data.request_in_action=slot(args,"IsRequestActionInAction")
         if data.request_in_action then
             -- Request argument fields; not proof the named move will hit that hunter.
-            data.argument_player_index=call(args,"get_TargetPlIndex")
-            data.argument_palico_index=call(args,"get_TargetOtIndex")
+            data.argument_player_index=slot(args,"TargetPlIndex")
+            data.argument_palico_index=slot(args,"TargetOtIndex")
         end
     elseif stopped then data.state="ending"
     elseif name==obs.action_name or (c~=nil and nc==c and i==ni) then data.state="same_action"

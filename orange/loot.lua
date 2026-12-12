@@ -163,9 +163,10 @@ function Loot:carve(now, obs, gui, director)
         return "loot", "Interact with the assigned carcass", {action="confirm",duration=1.25}, r
     end
     if flat and b and flat>1.1 then
-        self.next_input=now+0.18
+        self.next_input=now+0.15
         if math.abs(b)>30 then return "loot","Facing the carcass",{action="turn",degrees=b},r end
-        return "loot","Approaching the carve prompt",{action="approach",duration=0.16,steer_degrees=b},r
+        return "loot","Approaching the carve prompt",{action="approach",move_yaw=b,
+            stick=r.horizontal and r.horizontal<2.4 and .72 or 1,duration=0.205,steer_degrees=b},r
     end
     return "loot","Waiting for the carcass interaction prompt",nil,r
 end

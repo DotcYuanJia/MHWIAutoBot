@@ -1,3 +1,4 @@
+local Attention=require("orange.rey_target")
 -- A plan is scoped to the current target and current clip. Recompute it from
 -- the latest sample so a flinch, knockdown or replaced request cancels it.
 local routes = require("orange.attack_routes")
@@ -102,7 +103,7 @@ function Plan.prepare(obs, plan)
     -- Reserve half a second of lateral clearance at the kick's native speed.
     local reach = plan.kick_speed and (5 + .5 * plan.kick_speed) or (close and 13 or 36)
     if obs.distance > reach then return end
-    if obs.targeting_player == false or (obs.hostile_target_is_player==false
+    if obs.targeting_player == false or (Attention.player(obs)==false
         and obs.head_facing_player_deg and obs.head_facing_player_deg > 55) then return end
     if plan.event_frames and plan.event_frames > 85 and plan.motion ~= 306 then return end
     if plan.kind == "follow_melee" or plan.kind=="follow_shot" then

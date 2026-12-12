@@ -14,6 +14,7 @@ local entries = {
     {name="demon_powder", symbol="ITEM_0202", limit=3},
     {name="mega_barrel_bomb", symbol="ITEM_0223", limit=2},
     {name="large_barrel_bomb", symbol="ITEM_0013", limit=2},
+    {name="flash_pod", symbol="ITEM_0014", limit=3},
 }
 local get_count, pouch, box, default_box, default_pouch
 local fill_items, fill_ammo, max_count
@@ -24,7 +25,7 @@ local optional_barrels = {"mega_barrel_bomb","large_barrel_bomb"}
 -- The last use removes the stack. d01940 had 9,978 mega potions in
 -- the box and zero in the pouch after bulk restock. Recreate only
 -- through the ordinary free-slot transfer before another 600100 run.
-local king_supplies = {"ancient_potion","dust_of_life","mega_potion","lifepowder","potion",
+local king_supplies = {"ancient_potion","dust_of_life","flash_pod","mega_potion","lifepowder","potion",
     "mega_barrel_bomb","large_barrel_bomb"}
 local job, requested_at, hook_ready
 

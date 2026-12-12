@@ -117,6 +117,26 @@ local sustained=Combat.new():step(o,1)
 assert(sustained and sustained.action=="guard" and sustained.continue_guard and sustained.duration>.85)
 o.gs_flags.guard=false
 assert(not Plan.continue_block(o,"cGuardReaction_Middle","cRailgunShortRange",1))
+do
+    local g=sample("cGuardReaction_Middle",128,56.69)
+    g.guard_active,g.gs_flags.guard=true,true
+    g.action_name="app.Em0156_00Action.cToBladeGlideFromGroundToGroundAttack"
+    g.motion_id,g.action_frame,g.facing_bearing_deg=26,13.12,-28.61
+    g.body_attack_set,g.target_object_address=0,"glide"
+    local q=g.hit_forecast
+    q.danger_set,q.activation,q.impact_angle,q.entry=0,2,-20.11,.25
+    local bot=Combat.new({input_backend="gamepad"})
+    local input=bot:step(g,2)
+    assert(input and input.action=="guard" and input.continue_guard and input.duration>.45)
+    assert(g.gs_route=="continue_guard_body" and bot.block_carry.source=="body")
+    assert(not bot:step(g,2.05))
+    assert(not Plan.continue_block(g,"cGuardReaction_Middle","cToBladeGlideFromGroundToGroundAttack",2.13))
+    for k,v in pairs({flank=true,impact_angle=-72,tracks=1,uid=7,danger_set=9,entry=.42,activation=8}) do
+        local old=q[k];q[k]=v
+        assert(not Plan.continue_block(g,"cGuardReaction_Middle","cToBladeGlideFromGroundToGroundAttack",2),k)
+        q[k]=old
+    end
+end
 o=sample("cDodgeRight",62,42.61)
 o.hit_forecast.flank=true
 o.hit_forecast.impact_angle=111

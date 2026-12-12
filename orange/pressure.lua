@@ -1,3 +1,4 @@
+local Attention=require("orange.rey_target")
 -- Use observed chains to keep the next response available. Only
 -- physical clearance can hand a live attack window back to offense.
 local chains=require("orange.rey_chains")
@@ -109,7 +110,7 @@ function P.route(c,o,now,m,category,shot,close,near,eta,ground,spark)
     if shot then
         local small=m=="cRailgunPetitFly" or m=="cRailgunPetitDouble"
         local threshold=small and 4.6 or m=="cRailgunMiddle" and 5.8 or 8
-        if (o.head_age or 1)<=.12 and o.hostile_target_is_player==false and
+        if (o.head_age or 1)<=.12 and Attention.player(o)==false and
             (o.head_axis_offset or 0)>threshold+1.25 and o.distance>=12 and (o.body_attack_shapes or 0)==0 then
             return allow("off-axis pass",true)
         end
@@ -117,13 +118,13 @@ function P.route(c,o,now,m,category,shot,close,near,eta,ground,spark)
             local clear=ready and (o.head_axis_along or 0)<-3 and not (o.threat_timeline or {}).phase
             return allow("outside firing line",not clear)
         end
-        if small and o.hostile_target_is_player==false and o.distance>16 and (o.head_age or 1)<.12
+        if small and Attention.player(o)==false and o.distance>16 and (o.head_age or 1)<.12
             and (o.head_axis_offset or 0)>6.5 and (o.head_facing_player_deg or 0)>32 then
             return allow("small shot crossing flank",true)
         end
         return
     end
-    local flank=o.hostile_target_is_player==false and (o.head_age or 1)<=.14
+    local flank=Attention.player(o)==false and (o.head_age or 1)<=.14
         and (o.head_facing_player_deg or 0)>=70 and (o.body_attack_shapes or 0)==0
     -- Get a running cut into the blind side of a frontal tell.
     -- Do not trade a two-second combo into a pending follow-up.
@@ -176,7 +177,7 @@ function P.retreat(o,side,walking)
     if walking and d>=24 then angle=d>=32 and 38 or 70 end
     local yaw=o.bearing_deg+(side=="left" and -angle or angle)
     local sector=math.floor((yaw+22.5)/45)%8
-    o.recovery_arc={sector=sector,range=d,angle=angle}
+    o.recovery_arc={sector=sector,range=d,angle=angle,yaw=yaw}
     return sector+1
 end
 

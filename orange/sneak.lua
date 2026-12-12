@@ -1,4 +1,4 @@
--- One optional opening sneak attack. Use the ordinary F command only when
+-- One optional opening sneak attack. Use the ordinary interaction only when
 -- both the monster and the hunter's sight controller identify the opportunity.
 local Sneak={}
 Sneak.__index=Sneak
@@ -71,7 +71,10 @@ function Sneak.observe(browser,hunter,obs,facing,matrix,now)
     s.behind=along < -1
 end
 
-function Sneak.new() return setmetatable({report={attempts=0},next_input=0},Sneak) end
+function Sneak.new(config)
+    return setmetatable({report={attempts=0},next_input=0,
+        pad=config and config.input_backend=="gamepad"},Sneak)
+end
 local function stealth(name)
     return name=="app.Wp00Action.cStealthAttack" or name=="app.Wp00Action.cStealthJumpAttack"
 end
@@ -135,7 +138,18 @@ function Sneak:step(obs,now)
         or obs.target_airborne==true or (obs.health_ratio or 0)<0.75 then return result(false,"sneak_gate_unavailable") end
     self.last_probe=now
     if not self.transit_deadline then self.transit_deadline,self.uid=now+12,s.uid end
-    if now>=self.transit_deadline or (self.deadline and now>=self.deadline) then return stop("opening_window_expired") end
+    local pad=self.pad and obs.quest_id==450 and obs.target_id==23
+        and obs.target_profile=="rey_dau" and obs.target_legendary==2
+    local expired=now>=self.transit_deadline or self.deadline and now>=self.deadline
+    -- e6c607 and a8f64d: ordinary travel overtook the walking target
+    -- after the opener timed out. Keep listening for a real rear prompt
+    -- during the run-in, without ever delaying the ordinary draw.
+    if expired then
+        if not pad or now>=self.transit_deadline+5 then return stop("opening_window_expired") end
+        if obs.mounted~=false or obs.drawn~=false or obs.distance>8.4 or not s.eligible
+            or not s.sight_match or not s.behind or now-s.at>.14 or obs.move_action_enabled~=true
+            or dismounting(obs.hunter_action_name) then return result(false,"opening_window_expired") end
+    end
     if obs.mounted==true then
         if not ride_ground[obs.hunter_action_name] then return result(true,"wait_for_grounded_ride") end
         -- 9530c4 dismounted from 19.77 m along the rear axis, then landed
@@ -157,12 +171,15 @@ function Sneak:step(obs,now)
             and now>=self.next_input and s.eligible and s.behind and not s.sight_match
             and finite(s.rear_distance) and s.rear_distance>3 and finite(s.rear_bearing) and math.abs(s.rear_bearing)<15 then
             self.next_input=now+.18
-            return result(true,"walk_out_of_landing",{action="approach",duration=.2,steer_degrees=s.rear_bearing})
+            return result(true,"walk_out_of_landing",{action="approach",duration=.2,move_yaw=s.rear_bearing,steer_degrees=s.rear_bearing})
         end
         return result(true,"finish_dismount_before_sneak")
     end
     if not self.deadline then self.deadline=now+7.5 end
-    if now<self.next_input then return result(true,"opening_input_settling") end
+    if now<self.next_input and not (pad and s.eligible and s.sight_match and s.behind
+        and obs.drawn==false and obs.move_action_enabled==true and now-s.at<=.14) then
+        return result(true,"opening_input_settling")
+    end
     if obs.drawn==true then
         if self.sheathed then return result(true,"waiting_for_sheathe") end
         self.sheathed=true
@@ -196,12 +213,22 @@ function Sneak:step(obs,now)
         face,dist=s.target_bearing,0
     end
     if not finite(face) or not finite(dist) then return result(false,"rear_geometry_unavailable") end
+    -- The .20 s pulses produced cWalkStop on consecutive controller
+    -- samples. Refresh full LS during the run, then ease in at the hip.
+    -- On a wide approach circle the flank while keeping the icon in view.
+    if pad and dist>2.75 and math.abs(face)<=60 and not obs.item_pending then
+        local look=finite(s.target_bearing) and s.target_bearing or face
+        self.next_input=now+.117
+        return result(true,"run_to_sneak_position",{action="approach",duration=.246,
+            move_yaw=face,stick=1,steer_degrees=math.max(-21,math.min(21,look*.6))})
+    end
     if math.abs(face)>16 then
         self.next_input=now+0.12
         return result(true,"turn_for_sneak",{action="turn",degrees=math.max(-50,math.min(50,face))})
     end
     if dist<0.75 then return result(true,"waiting_for_native_sneak_prompt") end
     self.next_input=now+0.24
-    return result(true,"walk_to_sneak_position",{action="approach",duration=0.20,steer_degrees=face})
+    return result(true,"walk_to_sneak_position",{action="approach",duration=0.20,
+        move_yaw=face,stick=dist<1.7 and .63 or .86,steer_degrees=face})
 end
 return Sneak

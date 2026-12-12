@@ -8,6 +8,7 @@ local tracking, unique, sample_time, inside = nil, nil, 0, false
 local count, total, last_time, last_damage, last_action = 0, 0, nil, nil, nil
 local events = {}
 local sleep_target, sleep_hit, sleep_anatomy
+local recent={}
 
 -- Record the first callback, even when two contacts fall between samples.
 -- A joint match is evidence about the struck collider. Camera aim alone
@@ -71,11 +72,13 @@ local function record(args)
     last_action = action and action:get_type_definition():get_full_name() or nil
     count, total = count+1, total+amount
     last_time, last_damage = os.clock(), amount
-    if sleep_target and sleep_target == tracking and not sleep_hit then
-        sleep_hit = {index=count, action=last_action, damage=amount, at=last_time}
+    local sleeper=sleep_target and sleep_target==tracking and not sleep_hit
+    if sleeper or mission_id==450 then
+        local proof={index=count, action=last_action, damage=amount, at=last_time,uid=unique}
+        if sleeper then sleep_hit=proof end
         pcall(function()
             local data=hit:call("get_DamageData")
-            if data then sleep_hit.part_index=data:call("get_PartsIndex") end
+            if data then proof.part_index=data:call("get_PartsIndex") end
         end)
         pcall(function()
             local col=hit:call("get_DamageCollidable")
@@ -85,25 +88,29 @@ local function record(args)
             end
             if not data or data:get_type_definition():get_full_name()~="app.col_user_data.DamageParamEm" then return end
             local runtime=data:call("get_RuntimeData")
-            if runtime then sleep_hit.collider_part=runtime:get_field("_PartsIndex") end
+            if runtime then proof.collider_part=runtime:get_field("_PartsIndex") end
             local parts=data:call("get_Parts")
-            if parts then sleep_hit.part_category=parts:call("get_Category") end
+            if parts then proof.part_category=parts:call("get_Category") end
         end)
         -- The local EmParamParts arrays for em0002_00 and em0156_00 both
         -- identify index 0 as HEAD. Hitbox request IDs differ by species.
         -- INDEX_CATEGORY.PARTS=0; WEAK_POINT=1 uses a separate index space.
-        if (sleep_anatomy=="rathalos" or sleep_anatomy=="rey_dau")
-            and sleep_hit.part_category==0 and sleep_hit.part_index==0
-            and (sleep_hit.collider_part==nil or sleep_hit.collider_part==0) then
-            sleep_hit.head_part=true
+        if (sleeper and sleep_anatomy=="rathalos" or species==23)
+            and proof.part_category==0 and proof.part_index==0
+            and (proof.collider_part==nil or proof.collider_part==0) then
+            proof.head_part=true
         end
         pcall(function()
             local direct=hit:call("get_AttackOwner")
-            if direct then sleep_hit.direct_hunter=direct:get_address()==master:get_address() end
+            if direct then proof.direct_hunter=direct:get_address()==master:get_address() end
             local data=hit:call("get_AttackData")
-            if data then sleep_hit.attack_type=data:get_type_definition():get_full_name() end
+            if data then proof.attack_type=data:get_type_definition():get_full_name() end
         end)
-        pcall(contact, hit, sleep_hit)
+        pcall(contact,hit,proof)
+        if mission_id==450 then
+            if #recent>=8 then table.remove(recent,1) end
+            recent[#recent+1]=proof
+        end
     end
 end
 
@@ -122,6 +129,7 @@ end
 
 local tried = false
 function Hits.suspend()
+    recent={}
     -- Losing foreground briefly pauses input, but the same controller still
     -- owns this hunt. Disconnect the callback without resetting its counters.
     tracking, unique, sample_time = nil, nil, 0
@@ -147,6 +155,7 @@ function Hits.observe(obs)
         return
     end
     if not inside or mission_id~=obs.selected_mission_id then
+        recent={}
         mission_id = obs.selected_mission_id
         inside = true
         count, total, last_time, last_damage, last_action = 0, 0, nil, nil, nil
@@ -160,15 +169,20 @@ function Hits.observe(obs)
         unique = obs.target_unique_index
     end
     obs.hit_tracking = tracking ~= nil
-    local move = (obs.action_name or ""):match("([%w_]+)$")
-    if tracking and Wake.loop(obs)
-        and (move=="cDamageSleep" or move=="cToDamageSleepFallDown") then
+    if tracking and Wake.loop(obs) and Wake.sleeping(obs) then
         if sleep_target ~= tracking then sleep_hit = nil end
         sleep_target, sleep_anatomy = tracking, obs.target_anatomy
     else
         sleep_target = nil
     end
     obs.sleep_first_hit = sleep_hit
+    if tracking and mission_id==450 then
+        for i=#recent,1,-1 do
+            local q=recent[i]
+            if q.uid~=unique or sample_time<q.at or sample_time-q.at>.42 then table.remove(recent,i) end
+        end
+        if #recent>0 then obs.hit_parts=recent end
+    end
     if installed then
         obs.hit_count, obs.hit_damage = count, total
         obs.hit_events = events

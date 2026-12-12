@@ -268,9 +268,20 @@ function Rey.impact(o,m)
     -- 15/15 recorded 214 or 215 clips before t=1417 s in ab5b83
     -- continued into a return pass. Starting Shift on the departing
     -- wing locked the player in cWpMoveOff on both 544.91 and 1232.20.
-    if m=="cBladeGlideFromGroundToGround" and b==50 and (i==214 or i==215)
-        or m=="cToBladeGlideFromGroundToGroundAttack" and b==2 and (i==166 or i==167) then
+    if (m=="cBladeGlideFromGroundToGround" or m=="cBladeGlideFromGround")
+        and b==50 and (i==214 or i==215)
+        or (m=="cToBladeGlideFromGroundToGroundAttack" or m=="cToBladeGlideFromGroundAttack")
+        and b==2 and (i==166 or i==167) then
         return "glide_return",math.huge,math.huge
+    end
+    if (m=="cTailAttackBackStep" or m=="cTailAttackBackStepToFly") and o.exchange then
+        if b==50 and (i==187 or i==188) then return "tail_step_aim",math.huge,math.huge end
+        if b==2 and (i==106 or i==107 or i==108 or i==110) then return "tail_step",20,54 end
+    end
+    if m=="cTailSwing" and b==2 and (i==187 or i==188) and o.exchange then
+        -- Do not conflate the first arc (request 3) with the return (15).
+        if f<136 then return "tail_arc_first",92,123 end
+        if f<=230 then return "tail_arc_return",165,217 end
     end
     -- 2/236 and 237 are the 50-frame backstep, not the launch.
     -- Save the roll for 50/274-277; a real body contact still overrides.

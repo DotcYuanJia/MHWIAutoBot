@@ -1,4 +1,4 @@
--- Normal Slinger Flash Pods against the assigned Rathalos. The game owns
+-- Normal Slinger Flash Pods against Rathalos or the designated Rey Dau. The game owns
 -- loading, ammo consumption and the monster's response to a flash.
 local Flash = {}
 Flash.__index = Flash
@@ -39,9 +39,74 @@ function Flash.new(goal, source)
         next_sample=0,next_input=0,next_shot=0,attempts=0,verified=0},Flash)
 end
 
+-- Only the on-foot Xbox pilot selects offensive flash windows for 600100.
+-- Never hold aim through a physical contact or the end of beam tracking.
+local function nearby_current(o,now)
+    if not o.ground_events then return false end
+    if not o.player_position or o.ground_uid~=o.target_unique_index or o.ground_sensor_error then return true end
+    local p=o.player_position
+    for _,e in ipairs(o.ground_events) do
+        if not (e.at and e.x and e.z and e.radius) then return true end
+        if e.at>now-.32 and e.at<now+1.06 and (p.x-e.x)^2+(p.z-e.z)^2<(e.radius+2.9)^2 then
+            return true
+        end
+    end
+    return false
+end
+local function king_window(o,now)
+    local m=(o.action_name or ""):match("([%w_]+)$")
+    local h=(o.hunter_action_name or ""):match("([%w_]+)$")
+    if h and (h:find("^cEscapeDodge") or h:find("^cDownFace") or h:find("^cDamage") or h=="cDodge"
+        or h:find("^cPorter") or h:find("^cWpMoveOff") or h:find("^cWpDodgeOff")
+        or h:find("^cLandSmash") or h:find("^cSmash") or h:find("^cUseItem")) then return end
+    local i,b,f=o.motion_id,o.motion_bank_id,o.action_frame
+    if not i or not f or o.drawn~=false or o.ground_escape or o.storm or o.beam_risk
+        or o.rail_escape or o.rey_spark_frame or nearby_current(o,now) or o.gs_sensor_error
+        or o.body_attack_read_error or (o.body_attack_shapes or 0)>0
+        or o.hit_forecast and (o.hit_forecast.entry or o.hit_forecast.eta)
+        or o.enemy_intent and (o.enemy_intent.change_requested or o.enemy_intent.end_requested)
+        then return end
+    if m=="cRailgunFly" or m=="cTakeOffDash" or m=="cTakeOff" or m=="cFly"
+        or m=="cFlyMove" or m=="cFlyMoveStart" or m=="cHovering" then return true end
+    if m=="cToRailgunFly" and b==50 and i>=169 and i<=172 then return f<=49 end
+    if m=="cToRailgunFly" and b==2 and (i==64 or i==65) then return f>=36 and f<144 end
+    if m=="cRailgunPetitFly" and b==2 and (i==138 or i==139) and f>12 then return true end
+    if m=="cRailgunPetitFly" and b==50 and (i==205 or i==206) and o.distance>10 then return true end
+    if m=="cRailgunPetitFly" and b==2 and (i==136 or i==137) and f<23
+        and o.distance>=15 then return true end
+    if m=="cBladeSwingFly" and b==50 and o.distance>=12 then
+        return (i==183 or i==184) or (i==242 or i==243) and f<=20
+    end
+end
+
+-- Select once while the bird follows the game's own path. No assumptions
+-- about pouch order. One X only after two consistent, usable readings.
+local function prepare(self,o,now,a,result)
+    if self.prepared or (a.type==a.flash and a.loaded>0) then return end
+    if not self.started_bar then self.started_bar=now end
+    if now-self.started_bar>7.8 then self.prepared=true;return result("ride_bar_timeout") end
+    if now<(self.bar_at or 0) then return result("ride_cursor_wait") end
+    local cursor=self.source.cursor or require("orange.items").cursor
+    local ok,selected,wanted,can=pcall(cursor,"flash_pod")
+    if not ok or not finite(selected) or wanted~=a.item then return result("ride_cursor_unavailable") end
+    o.selected_item_id,o.wanted_item_id,o.selected_item_usable=selected,wanted,can
+    if selected~=wanted then
+        self.matched,self.bar_at=false,now+.185
+        return result("ride_select_flash",{action="next_item"})
+    end
+    if not self.matched or not can then
+        self.matched,self.bar_at=can==true,now+.135
+        return result("ride_verify_flash",{action="release"})
+    end
+    self.prepared,self.bar_at=true,now
+    return result("ride_load_flash",{action="use_selected",item="flash_pod",duration=.14})
+end
+
 function Flash:step(o,now,allow)
     local g=self.goal
-    if not g or g.enemy_symbol~="EM0002_00_0" then return nil end
+    local king=g and g.enemy_symbol=="EM0156_00_0" and g.asset_id=="600100" and g.mission_id==450
+        and g.enemy_id==23 and g.legendary_id==2
+    if not g or (not king and g.enemy_symbol~="EM0002_00_0") then return nil end
     local report={attempts=self.attempts,verified=self.verified,last=self.last}
     local function result(phase,intent)
         report.phase=phase
@@ -54,7 +119,7 @@ function Flash:step(o,now,allow)
     if now>=self.next_sample then
         local ok,a=pcall(self.source.read)
         self.ammo=ok and a or nil
-        self.next_sample=now+0.08
+        self.next_sample=now+(king and not o.target_airborne and not self.pending and .45 or .08)
         if not ok then report.read_error=tostring(a) end
     end
     local a=self.ammo
@@ -87,6 +152,11 @@ function Flash:step(o,now,allow)
         self.enrolled=o.target_unique_index
         self.air_since,self.ground_since,self.used_flight,self.load_try,self.aim_try=nil,nil,false,nil,nil
     end
+    if king and self.last and self.last.uid==self.enrolled and now-self.last.sent<=4
+        and o.enemy_state and o.enemy_state.flash_active and o.enemy_state.flash_started_at
+        and o.enemy_state.flash_started_at>=self.last.sent and not self.last.blinded_at then
+        self.last.blinded_at=o.enemy_state.flash_started_at
+    end
     if o.target_airborne==false then
         self.air_since=nil
         self.ground_since=self.ground_since or now
@@ -101,8 +171,18 @@ function Flash:step(o,now,allow)
     else
         self.air_since,self.ground_since=nil,nil
     end
+    if king and allow and o.mounted and o.mount_navigating==true and o.in_combat==false
+        and (o.distance or 0)>86 and o.drawn==false and o.weapon_type==0
+        and not self.prepared and not o.item_pending and not o.damage_action and not o.ending
+        and a.pouch>0 and (a.type~=a.flash or a.loaded<=0) then
+        return prepare(self,o,now,a,result)
+    end
+    if king and allow and self.pending and now>=self.pending.at and now-self.pending.at<.127 then
+        report.keep_aim=true
+        return result("finish_flash_trigger")
+    end
     if not allow or o.in_combat~=true or o.mounted~=false or o.damage_action==true or o.ending or o.failed
-        or not finite(o.health_ratio) or o.health_ratio<0.60
+        or not finite(o.health_ratio) or o.health_ratio<(king and .43 or .60)
         or (finite(o.body_attack_shapes) and o.body_attack_shapes>0 and
             (not finite(o.body_attack_distance) or o.body_attack_distance<8)) then
         return result("combat_has_priority")
@@ -111,8 +191,15 @@ function Flash:step(o,now,allow)
         self.owned_toggle=false
         if o.slinger_aim_active==true and o.slinger_aim_option==1 then return result("close_slinger_aim",{action="focus"}) end
     end
-    if not self.air_since or now-self.air_since<1.0 then return result("await_sustained_flight") end
+    if not self.air_since or now-self.air_since<(king and .19 or 1.0) then return result("await_sustained_flight") end
     report.air_seconds=now-self.air_since
+    if king then
+        local state=o.enemy_state
+        if not state or state.flash_accepted~=true or state.flash_active~=false or not state.sample_at
+            or now<state.sample_at or now-state.sample_at>.19 or not o.target_object_address
+            or o.target_profile~="rey_dau" or o.weapon_type~=0 or o.prone or o.item_pending
+            or not finite(o.distance) or not king_window(o,now) then return result("no_clear_air_window") end
+    end
     if self.used_flight or self.attempts>=3 or now<self.next_shot then return result("shot_budget_or_cooldown") end
     if a.pouch<=0 and not (a.type==a.flash and a.loaded>0) then return result("no_flash_pods") end
     if not finite(o.distance) or o.distance<7 or o.distance>35 then return result("outside_trial_range") end
@@ -122,8 +209,19 @@ function Flash:step(o,now,allow)
         return result("head_projection_unavailable")
     end
     report.yaw,report.pitch=o.flash_yaw_deg,o.flash_pitch_deg
-    if math.abs(o.flash_yaw_deg)>7 or math.abs(o.flash_pitch_deg)>7 then return result("head_outside_reticle") end
-    if now<self.next_input then return result("input_settling") end
+    if king then
+        if math.abs(o.flash_yaw_deg)>49 or math.abs(o.flash_pitch_deg)>34 or o.distance>31
+            or o.distance<9 or o.slinger_aim_option~=0 then return result("outside_aim_cone") end
+    elseif math.abs(o.flash_yaw_deg)>7 or math.abs(o.flash_pitch_deg)>7 then return result("head_outside_reticle") end
+    if now<self.next_input then
+        -- 7d5a01 L706.76: on the tick after LT the ordinary strafe
+        -- removed the trigger before focus settled. Preserve only this
+        -- aim pulse; a real defense or attack always supersedes it.
+        if king and self.aim_try and now-self.aim_try<.83 and a.type==a.flash and a.loaded>0 then
+            report.keep_aim=true
+        end
+        return result("input_settling")
+    end
     if o.drawn==true then
         self.next_input=now+1.2
         return result("sheathe_for_flash",{action="sheathe"})
@@ -137,6 +235,15 @@ function Flash:step(o,now,allow)
         self.next_input=now+0.25
         return result(ok and sent and "requested_flash_load" or "flash_load_rejected")
     end
+    if king and o.slinger_aim_active~=nil and (not o.slinger_aim_active or
+            math.abs(o.flash_yaw_deg)>8 or math.abs(o.flash_pitch_deg)>8) then
+        if not self.aim_try or now-self.aim_try>1.38 or (self.aim_action~=o.action_name
+            and now-self.aim_try>.56) then self.aim_try,self.aim_action=now,o.action_name end
+        if now-self.aim_try>.78 then return result("aim_timeout") end
+        self.next_input=now+.061
+        return result("align_flying_flash",{action="slinger_aim",
+            degrees=o.flash_yaw_deg*.69,pitch=o.flash_pitch_deg*.81})
+    end
     if o.slinger_aim_active==false then
         if o.slinger_aim_option~=0 and o.slinger_aim_option~=1 then return result("aim_setting_unknown") end
         if self.aim_try and now-self.aim_try<1.5 then return result("await_slinger_aim") end
@@ -147,7 +254,7 @@ function Flash:step(o,now,allow)
     if o.slinger_aim_active~=true or (o.slinger_aim_option~=0 and o.slinger_aim_option~=1) then
         return result("aim_not_verified")
     end
-    self.attempts,self.used_flight,self.next_shot=self.attempts+1,true,now+35
+    self.attempts,self.used_flight,self.next_shot=self.attempts+1,true,now+(king and 55 or 35)
     self.pending={at=now,pouch=a.pouch,loaded=a.loaded,uid=self.enrolled}
     report.attempts=self.attempts
     return result("fire_loaded_flash",{action="slinger_shot",hold_aim=o.slinger_aim_option==0})

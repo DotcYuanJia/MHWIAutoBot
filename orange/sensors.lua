@@ -5,8 +5,11 @@ local Targets = require("orange.targets")
 local items = require("orange.items")
 local threats = require("orange.threats")
 local intent_sensor = require("orange.intent_sensor")
+local rey_sensor = require("orange.rey_sensor")
+local emslot = require("orange.em_slot").read
 local sneak = require("orange.sneak")
 local rail = require("orange.rail_sensor")
+local rocks = require("orange.rock_sensor")
 local exposure = require("orange.exposure")
 local openings
 local cancel_windows = require("orange.cancel_windows")
@@ -199,6 +202,7 @@ local function clear_target(keep_identity)
     rail.reset()
     threats.reset()
     intent_sensor.reset()
+    rey_sensor.reset()
     sneak.reset_readings()
     cached_info, target_proof = nil, nil
     if not keep_identity then locked_uid, locked_address = nil, nil end
@@ -325,14 +329,14 @@ local function observe_facing(info, em, browser, hunter, root, p, anatomy)
             end
         end
     end
-    local targeting = call(em, "get_Target")
+    local targeting = emslot(em, "Target")
     if call(targeting, "get_IsCharacterTarget") == true then
         local pos = point(call(targeting, "get_TargetPosition"))
         if pos then observed.target_error = geometry(p, pos) end
         if first_target then
             local key = call(targeting, "getTarget(System.Boolean, app.cEmModuleTarget.TARGET_ORDER)", false, first_target)
             if call(key, "get_Valid") then
-                observed.target_category = number(call(key, "get_Category"))
+                observed.target_category = number(emslot(key,"Category"))
                 -- Inputs are restricted to the offline local hunter. Companion
                 -- hunters and the Palico have distinct NPC and OTOMO keys.
                 if observed.target_category and player_category then
@@ -445,6 +449,7 @@ local function monster_data(obs, now, hunter, goal, director)
         threats.reset()
         rail.reset()
         intent_sensor.reset()
+        rey_sensor.reset()
         obs.target_candidates = candidates
         aim, aim_at, facing = nil, 0, nil
         return
@@ -474,6 +479,7 @@ local function monster_data(obs, now, hunter, goal, director)
         threats.reset()
         rail.reset()
         intent_sensor.reset()
+        rey_sensor.reset()
         aim, aim_at, facing = nil, 0, nil
         return
     end
@@ -487,7 +493,17 @@ local function monster_data(obs, now, hunter, goal, director)
             local ok, angles, transform = pcall(observe_facing, info, em, browser, hunter, t, p, anatomy)
             facing = ok and angles or nil
             if facing then facing.at = now end
-            if facing and anatomy=="rathalos" then
+            if facing and anatomy=="rey_dau" and transform and obs.distance<21
+                and (call(browser,"get_IsSleep")==true or call(browser,"get_IsSleepSelf")==true) then
+                facing.horns={}
+                for _,name in ipairs({"L_Horn1","R_Horn1"}) do
+                    local tip=joint_position(transform,name)
+                    if tip and facing.head and geometry(facing.head,tip)<6 then
+                        facing.horns[#facing.horns+1]={name=name,pos=tip}
+                    end
+                end
+            end
+            if facing and (anatomy=="rathalos" or anatomy=="rey_dau") then
                 facing.airborne,facing.flight_source=read_flight(browser,enemy)
             end
             if obs.distance < 25 then
@@ -505,6 +521,7 @@ local function monster_data(obs, now, hunter, goal, director)
             -- Keep an independent, age-limited Head joint for wake-up spacing.
             if facing.head and now-facing.at <= .18 and geometry(t,facing.head) < 30 then
                 obs.head_position, obs.head_age = facing.head, now-facing.at
+                if facing.horns then obs.horn_points=facing.horns end
                 obs.head_distance, obs.head_bearing_deg = geometry(p, facing.head, mat)
                 obs.head_height = facing.head.y-p.y
                 if obs.facing_bearing_deg and obs.bearing_deg and obs.head_bearing_deg then
@@ -516,9 +533,10 @@ local function monster_data(obs, now, hunter, goal, director)
             if now-facing.at<=.18 then obs.head_axis_signed=facing.signed_offset end
             obs.hostile_target_is_player = facing.hostile_to_player
             obs.enemy_target_category = facing.target_category
+            if facing.target_category then obs.enemy_target_age=now-facing.at end
             obs.targeting_player = facing.target_is_player
             obs.enemy_target_distance_to_player = facing.target_error
-            if anatomy=="rathalos" then
+            if anatomy=="rathalos" or anatomy=="rey_dau" then
                 obs.target_airborne,obs.target_airborne_source=facing.airborne,facing.flight_source
                 if now-facing.at<=0.16 and facing.head and geometry(t,facing.head)<30 then
                     local yaw,pitch,in_front=camera_angles(mat,facing.head)
@@ -530,7 +548,7 @@ local function monster_data(obs, now, hunter, goal, director)
                 end
             end
         end
-        if anatomy=="rathalos" then
+        if anatomy=="rathalos" or anatomy=="rey_dau" then
             if type(obs.drawn)=="boolean" and type(obs.aim_active)=="boolean" and obs.aim_type~=nil and slinger_aim then
                 obs.slinger_aim_active=not obs.drawn and obs.aim_active and obs.aim_type==slinger_aim
             end
@@ -565,6 +583,7 @@ local function monster_data(obs, now, hunter, goal, director)
     if object then obs.target_object_address = tostring(object:get_address()) end
     sneak.observe(browser,hunter,obs,facing,mat,now)
     intent_sensor.conditions(browser,em,obs,now)
+    if is_rey then rocks.observe(obs,now,call,point,enum,mat,camera_angles,field) end
     local action = call(enemy, "getCurrentAction")
     if action then obs.action_name = action:get_type_definition():get_full_name() end
     if obs.action_name and obs.action_name:find("Sleep",1,true) then
@@ -572,6 +591,7 @@ local function monster_data(obs, now, hunter, goal, director)
         obs.sleep_self = call(browser,"get_IsSleepSelf")
     end
     intent_sensor.observe(enemy,em,obs,now)
+    rey_sensor.read(enemy,em,obs,now)
     local layer = call(call(enemy, "get_MotionComponent"), "getLayer", 0)
     obs.motion_id = number(call(layer, "get_MotionID"))
     obs.motion_bank_id = number(call(layer, "get_MotionBankID"))
@@ -622,6 +642,13 @@ function Sensors.sample(combat_readings, goal)
         return obs
     end
     local hunter = hunter_data(obs)
+    if obs.player_ready and sdk.get_primary_camera then
+        local mat=call(sdk.get_primary_camera(),"get_WorldMatrix")
+        if mat and mat[2] then
+            local x,z=-mat[2].x,-mat[2].z
+            if x*x+z*z>.001 then obs.camera_yaw_deg=math.deg(math.atan(z,x)) end
+        end
+    end
     if combat_readings ~= false and goal and type(goal.mission_id)=="number" and obs.playing == true and obs.quest_id == goal.mission_id then
         local now = os.clock()
         monster_data(obs, now, hunter, goal, call(mission,"get_QuestDirector"))

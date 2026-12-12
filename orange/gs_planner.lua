@@ -1,7 +1,9 @@
+local Attention=require("orange.rey_target")
 -- Great Sword route arbitration. Every duration is relative to an observed
 -- clip, not to the last simulated key. Track bits describe opportunities;
 -- only tested input routes can produce a tackle, guard or step here.
 local Defense=require("orange.gs_defense")
+local Hit=require("orange.hit_policy")
 local P={}
 local abs,min,max=math.abs,math.min,math.max
 local charging={cCharge=true,cStrongCharge=true,cSpiritCharge=true}
@@ -67,7 +69,7 @@ function P.chain_ready(o,h,route,recovery,opening)
         if recovery<needed then return deny("recovery_too_short") end
     end
     if route=="spirit" and not recovery and not opening and not o.weak_damage_action
-        and o.hostile_target_is_player and (o.rey_chain or (o.health_ratio or 0)<.55) then
+        and Attention.player(o) and (o.rey_chain or (o.health_ratio or 0)<.55) then
         return deny("no_finisher_gap")
     end
     thought.allow=true
@@ -114,6 +116,13 @@ function P.guard(o,h)
     local id,f=o.hunter_motion_id,o.hunter_action_frame
     local state=o.gs_flags or {}
     if o.guard_active and h=="cGuard" then return 0,"holding" end
+    -- Focus walking uses bank 21. In 096685 L688 (21/0) and f06b5a
+    -- L7183 (21/3) R entered cGuard in 38/37 ms, the latter with both
+    -- cancel bits off. Do not extend this to charges in the same bank.
+    if h=="cAimWalk" and o.hunter_motion_bank_id==21 and (id==0 or id==3 or
+        (id==1 or id==2) and o.target_id==23 and not o.gs_sensor_error)
+        and o.move_action_enabled==true and o.focus_active and o.aim_type==3
+        and state.guard_locked==false then return 4,"focus_walk" end
     if state.guard_locked==true or not id or not f or o.hunter_motion_bank_id~=20 then return end
     local w=Defense.window(h,id,"guard")
     local bit=measured(o,"guard")
@@ -142,6 +151,15 @@ function P.shoulder(o,h)
             return
         end
         if b~=20 then return end
+        -- In a8f64d, from 151.21 to 151.81, the camera corrected
+        -- an active strong charge into clips 525 and 524. The native
+        -- strong-tackle cancel remained open throughout the pivot.
+        if h=="cStrongCharge" and (id==524 or id==525) and o.focus_active and o.aim_type==3
+            and o.target_id==23 and not o.gs_sensor_error then
+            local bit=measured(o,"strong_tackle")
+            if bit and bit.open then return 6,"charge",36 end
+            return
+        end
         if h=="cCharge" and id==212 then
             if f>=8 then return 6,"charge",36 end
             return
@@ -186,13 +204,24 @@ function P.keep_drawn(o,h,intent)
     local near=o.distance<32 and (m=="cBladeGlideFromGlide" or m=="cBladeGlideFromGlideToGround"
         or m=="cBladeGlideFromGroundToGround" or m=="cToBladeGlideFromGroundToGroundAttack")
     local shot=o.distance<15 and (m=="cRailgunShortRange" or m=="cToRailgunShortRangeTakeOff")
-        and (bank==50 and f>22 or bank==2)
+        and (bank==50 and (f>22 or o.target_id==23 and o.distance<=10 and (o.stamina_ratio or 0)>.55)
+            or bank==2)
+    -- 7d5a01 L368: leaving RT with a sprint request committed the
+    -- hunter to cWpMoveOff until after the second wing reached them.
+    local returning=o.target_id==23 and o.distance<16 and m and m:match("Slash[LR]%a*Double")
+        and ((bank==50 and (i==179 or i==180)) or (bank==2 and (i==86 or i==87) and f<=118))
     local shock=o.storm and o.storm.source=="point" and o.storm.lead>=0 and o.storm.lead<.70
     local flight=o.rey_response=="wing_windup" or o.rey_response=="wing_entry"
-    if not (near or shot or shock or flight) then return end
+    if not (near or shot or shock or flight or returning) then return end
     intent.sprint,intent.side_item,intent.item_mode=false,nil,nil
     if intent.action=="sprint" then intent.action="strafe" end
     o.gs_route="keep_drawn"
+    if returning and intent.action=="approach" then
+        intent.action="strafe"
+        intent.direction="forward"
+        intent.move_yaw=o.bearing_deg
+        intent.duration=.148
+    end
     return "keep guard available through pending contact"
 end
 
@@ -269,6 +298,51 @@ function P.roll_input(o,h,intent)
         or (o.aim_distance or 99)>6 or (o.aim_age or 1)>.18 then return "wait" end
     return route,delay
 end
+-- A timed second hit already owns R. Issuing even an ordinary turn,
+-- approach or strafe drops it in the keyboard executor. End on the
+-- *last* confirmed pulse, not on the monster's next action change.
+-- The button deadline and the monster's moving contact are different
+-- clocks. In a7c512 L4284 a new 260ms ETA arrived with only 96ms of
+-- block remaining. The old "covered" result swallowed the refresh.
+-- Re-check the physical guard *before* either early return. Never
+-- refresh after GuardEnd or against a new unverified volume.
+function P.renew(c,o,h,now)
+    if not c.config or c.config.input_backend~="gamepad" or not pilot(o) or o.target_id~=23
+        or h~="cGuard" or not observed(o,h) or o.hunter_motion_bank_id~=20 or o.hunter_motion_id~=120
+        or not o.guard_active or not valid_flags(o) or o.gs_flags.guard~=true or o.gs_flags.guard_locked
+        or not afford(o,20,.20) or (o.stamina_ratio or 0)<.24 or not c.guard_until
+        or c.guard_until-now>.165 or c.guard_until-now<-.055 or now<(c.guard_refill or 0)
+        or c.charge_until or c.offset_cast or c.tackle_setup or not o.in_combat
+        or not o.target_object_address or o.beam_risk or o.rail_escape or o.ground_escape or o.storm
+        or abs(o.facing_bearing_deg or 180)>58 then return end
+    local q=Hit.read(o,now)
+    if not q or q.source~="active" or q.flank or not q.entry or q.entry<0 or q.entry>.29
+        or not Hit.guardable(q) or q.danger_set~=o.body_attack_set or (q.tracks or 0)<1
+        or abs(q.impact_angle or q.angle or 180)>70 or (q.gap or 99)>7.1
+        or (o.body_attack_distance or 99)>7.4 then return end
+    if c.block_carry and (c.block_carry.uid~=q.uid or c.block_carry.owner~=o.target_object_address) then return end
+    local hold=max(.27,q.entry+.205)
+    o.guard_renew={eta=q.entry,remaining=c.guard_until-now,set=q.danger_set,hold=hold}
+    c.guard_refill,c.guard_until=now+.135,now+hold
+    return hold
+end
+
+function P.covering(c,o,h,now)
+    local v=c.block_carry
+    if not v then return end
+    if o.target_unique_index~=v.uid or o.target_object_address~=v.owner or not pilot(o)
+        or now<v.at or now>=v.expires or now-v.last>.29 or o.damage_action
+        or not o.gs_flags or o.gs_flags.guard_locked or (o.stamina_ratio or 0)<.16
+        or not (o.guard_active or h and h:match("^cGuardReaction") or now-v.at<.14)
+        or h=="cGuardEnd" then c.block_carry=nil;return end
+    local q=o.hit_forecast
+    if q and q.uid==v.uid and q.entry and q.entry<=.18 and q.flank and now+q.entry<v.impact-.04 then
+        c.block_carry=nil;return
+    end
+    v.last=now
+    o.gs_route="keep_guard_"..v.source
+    return true
+end
 function P.continue_block(o,h,move,now)
     if not pilot(o) or not valid_flags(o) or not h or not h:match("^cGuardReaction")
         or o.guard_active~=true or o.gs_flags.guard~=true or o.gs_flags.guard_locked
@@ -289,6 +363,18 @@ function P.continue_block(o,h,move,now)
     local q=o.storm
     if q and q.source=="point" and q.lead>=.02 and q.lead<=.42 then
         return max(.34,q.last-now+.22),"pulse"
+    end
+    -- 8a0d50 L696: a frontal return pass entered the live forecast
+    -- while the preceding discharge was still causing a guard reaction.
+    -- Waiting for cGuardEnd lost the held block before the body arrived.
+    local body=Hit.read(o,now)
+    if body and body.source=="active" and Hit.guardable(body) and body.state=="intercept"
+        and body.tracks==body.total and (body.total or 0)>0 and not body.flank
+        and body.entry and body.entry>0 and body.entry<=.28
+        and abs(body.impact_angle or 180)<=44 and abs(o.facing_bearing_deg or 180)<=52
+        and body.danger_activation and body.danger_activation==body.activation
+        and body.danger_set==o.body_attack_set then
+        return body.entry+.18,"body"
     end
 end
 return P

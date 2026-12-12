@@ -234,6 +234,7 @@ function F.predict(f,o,now,hint)
         total=#f.shapes,gap=f.gap,part=f.part,uid=o.target_unique_index,complete=false,
         swept=f.cross,possible_cross=f.possible_cross}
     o.hit_volumes,o.hit_forecast=pack(f),q
+    if f.preview then q.from=f.preview.from;q.destination=f.preview.id end
     if not f.gap then q.state="disabled";return q end
     local s=f.closest
     q.closest,q.request,q.activation=s.index,s.request,s.activation
@@ -323,7 +324,9 @@ function F.predict(f,o,now,hint)
     local walk_speed=o.drawn and 1.85 or (o.stamina_ratio or 1)<.22 and 3.45 or 5.5
     -- For pathological piles of shapes retain all primary intersections,
     -- skip only speculative directional scoring. No untested route is safe.
-    if #list>(motion and 72 or 32) then q.route_limited=true;return q end
+    local slam=s.request==9 and #f.shapes==24 and (q.from==315 or q.from==316
+        or o.motion_bank_id==2 and (o.motion_id==301 or o.motion_id==302))
+    if #list>(motion and 72 or slam and 48 or 32) then q.route_limited=true;return q end
     if #list>0 or safe then
         steer(list,o,f,q,a,b,lag,drift,prefix,now,age,walk_speed,"walk")
         if q.eta or f.preview then steer(list,o,f,q,a,b,lag,drift,prefix,now,age,o.drawn and 5.1 or 7.25,"roll") end

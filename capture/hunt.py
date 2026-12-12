@@ -87,8 +87,14 @@ def main():
     parser.add_argument("pid",type=int)
     parser.add_argument("hwnd",type=int)
     parser.add_argument("--fps",type=int,choices=(30,60),default=60)
+    parser.add_argument("--input",choices=("gamepad","keyboard"),default="gamepad")
+    parser.add_argument("--keep-raw",action="store_true",help="Keep raw MKV and WAV beside the verified MP4")
     parser.add_argument("--probe",action="store_true",help="Short game-only recording, no controller")
+    parser.add_argument("--resume",action="store_true",help="Only continue the already active 600100 quest")
+    parser.add_argument("--trial-seconds",type=int,help="Stop the pilot on a major mistake or this contact time")
     args=parser.parse_args()
+    if args.trial_seconds is not None and (args.probe or not 1<=args.trial_seconds<=600):
+        parser.error("--trial-seconds requires a hunt and 1..600 seconds")
     pid=ctypes.c_ulong()
     ctypes.windll.user32.GetWindowThreadProcessId(args.hwnd,ctypes.byref(pid))
     if pid.value!=args.pid or not args.pid:raise SystemExit("Wrong window")
@@ -127,8 +133,11 @@ def main():
         started=time.perf_counter()
         if args.probe:time.sleep(3)
         else:
+            options=["--input",args.input]
+            if args.resume:options.append("--resume")
+            if args.trial_seconds is not None:options+=["--trial-seconds",str(args.trial_seconds)]
             rc=subprocess.call([sys.executable,"-B","-X","utf8","-u",ROOT/"bot.py","run",
-                                "--quest","600100","--parts","live"],cwd=ROOT)
+                                "--quest","600100","--parts","live"]+options,cwd=ROOT)
             found=set((ROOT/"runs").glob("*.jsonl"))-before
             matching=[]
             for path in found:
@@ -144,7 +153,14 @@ def main():
         sound.wait()
     if not video or video.returncode or sound.returncode:raise SystemExit("Recorder error; inspect the capture folder.")
     title="probe" if args.probe else "MHWIAutoBot-600100-"+(trace.stem if trace else stamp)
-    combine(folder,trace,started,folder/(title+".mp4"))
+    movie=folder/(title+".mp4")
+    combine(folder,trace,started,movie)
+    if not args.keep_raw:
+        if __package__:
+            from .archive_media import raw_files, stage
+        else:
+            from archive_media import raw_files, stage
+        print("Staged intermediates",stage(ROOT,raw_files(ROOT,folder,movie)),flush=True)
     return rc
 
 

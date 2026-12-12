@@ -112,13 +112,13 @@ function D.commit(o,now,kind,buffer)
     end
     return low>pad
 end
-local function timed_route(v,o,now,cam,prior)
+local function timed_route(v,o,now,cam,prior,check_edge)
     local lag=.070+now-v.at
     local vel=v.velocity or G.zero
     local speed=o.drawn and 1.85 or (o.stamina_ratio or 1)<.22 and 3.5 or 5.6
     local before={0,0,0,vel[1],vel[2],vel[3]}
     local relevant={}
-    local first,margin,moving
+    local first,margin,moving,continued
     for _,e in ipairs(o.ground_events) do
         local start=e.at-v.at
         local a,b=math.max(0,start),math.min(1.10,start+.30)
@@ -126,9 +126,18 @@ local function timed_route(v,o,now,cam,prior)
             local g=D.gap(v,e,0)
             local drift=D.gap(v,e,math.min(a,.26))
             local pre=path_gap(v,e,before,a,math.min(lag,b))
+            -- When a sphere is already live, a==0. Previously the
+            -- drift test then inspected the present pose a second time.
+            -- Check continued running until expiration or a short turn.
+            local onward=100
+            if o.target_id==23 and a<.24 and b>lag and g<4 and vel[1]^2+vel[3]^2>=2.25 then
+                onward=path_gap(v,e,before,math.max(a,lag),math.min(.24,b))
+            end
             relevant[#relevant+1]={e,math.max(a,lag),b,pre}
-            if (g<.35 or drift<.21 or pre<=.12) and (not first or e.at<first.at) then
+            local edge=check_edge and e.at-now<.36 and g<2.7
+            if (edge or g<.35 or drift<.21 or pre<=.12 or onward<=.23) and (not first or e.at<first.at) then
                 first,margin,moving=e,g,drift
+                continued=onward<=.23 and onward or nil
             end
         end
     end
@@ -156,7 +165,51 @@ local function timed_route(v,o,now,cam,prior)
         if not score or value>score then best,score,lower=i,value,gap end
     end
     return {id=first.id,lead=first.at-now,margin=margin,drift=moving,at=first.at,sector=best,score=score,
-        lower=lower,clear=lower>.22,source="volume",fields=#relevant}
+        lower=lower,clear=lower>.22,source="volume",fields=#relevant,onward=continued}
+end
+
+-- The actor may be clear while a proposed roll lands in a pulse.
+-- Compare its complete path with all eight walking arcs. This only
+-- replaces a fallback roll after the physical part of the move passed.
+local sectors={forward=0,forward_right=1,right=2,back_right=3,back=4,back_left=5,left=6,forward_left=7}
+function D.alternative(c,o,now,dir,m)
+    local i,b,f=o.motion_id,o.motion_bank_id,o.action_frame
+    if not o.exchange or not o.ground_events or o.ground_uid~=o.target_unique_index or o.ground_sensor_error
+        or not o.move_action_enabled or o.guard_active or o.storm or o.ground_escape or o.beam_risk
+        or (o.body_attack_shapes or 0)>0 or o.damage_action or o.prone or o.mounted or not sectors[dir]
+        or not o.player_position or not o.target_position or not o.bearing_deg or not f or b~=2 then return end
+    local wing=(i==96 or i==99) and f>=46 and f<=115 and (m=="cBladeSwingFly" or m=="cBladeSwing"
+        or m=="cBladeSwingFromGlide")
+    local pass=(i==151 or i==152) and f>49 and (m=="cToBladeGlideFromGroundToGroundAttack"
+        or m=="cBladeGlideFromGlideToGround" or m=="cBladeGlideToGround")
+    local tail=(i==256 or i==257) and f>=90 and m=="cTailSlam"
+    local bite=(i==128 or i==129) and f>=40 and m=="cTurningBite"
+    if not (wing or pass or tail or bite) then return end
+    local v=D.pose(o,now)
+    if not v then return end
+    local p,t=o.player_position,o.target_position
+    local cam=math.atan(t.z-p.z,t.x-p.x)-math.rad(o.bearing_deg)
+    local lag=.055+now-v.at
+    local vel=v.velocity or G.zero
+    local speed=o.drawn and 5.1 or 7.25
+    local yaw=cam+math.rad(45*sectors[dir])
+    local dx,dz=speed*math.cos(yaw),speed*math.sin(yaw)
+    local path={(vel[1]-dx)*lag,vel[2]*lag,(vel[3]-dz)*lag,dx,0,dz}
+    local low=100
+    for _,e in ipairs(o.ground_events) do
+        local at=e.at-v.at
+        if at<.41 and at+.30>lag then
+            low=math.min(low,path_gap(v,e,path,math.max(at,lag),math.min(.52,at+.30)))
+        end
+    end
+    local best=timed_route(v,o,now,cam,c.spark_course,true)
+    if not best then return end
+    local clears=best.lower>.28 and best.margin>.38
+    if not clears and (low>.20 or best.lower<.12 or best.lower<low+.20) then return end
+    o.exchange.flank={from=sectors[dir],to=best.sector,roll=low,step=best.lower,fields=best.fields,
+        reason=clears and "walk_clear" or "roll_overlap"}
+    c.spark_course={uid=o.ground_uid,yaw=cam+math.rad(best.sector*45),at=now}
+    return best.sector
 end
 
 function D.sample(w,o,now)

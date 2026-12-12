@@ -85,9 +85,17 @@ function S.observe(c,o,now,m,h)
     for _,e in ipairs(fields) do
         local gap=pose and Discharge.gap(pose,e,0)
         local drift=pose and Discharge.gap(pose,e,math.max(0,math.min(.23,e.at-pose.at)))
-        if (pose and math.min(gap,drift)<.30)
+        -- e67c96 L1789..1793. A turn briefly arrested the velocity
+        -- sample. The same measured warning was still beside the leg.
+        -- Keep a reserved guard only for this point, not another pulse.
+        local old=s.reserve
+        local bound=old and pose and now>=old.sample and now-old.sample<=.17 and e.at-now>=-.025
+            and math.abs(old.at-e.at)<.065 and (old.id==e.id or old.child==e.id)
+            and (old.x-e.x)^2+(old.z-e.z)^2<.35^2 and gap<.75 and drift<=gap+.05
+        if bound or (pose and math.min(gap,drift)<.30)
             or (not pose and p.y and math.abs(e.y-p.y)<=e.radius+(e.uncertain_y and 12 or 1.4) and horiz(p,e)<=e.radius+.65) then
-            include({at=e.at,origin=m,source="point",id=e.id,radius=e.radius,gap=gap,drift=drift})
+            include({at=e.at,origin=m,source="point",id=e.id,radius=e.radius,gap=gap,drift=drift,
+                     x=e.x,z=e.z,child=e.child,reserved=bound or nil})
         end
     end
     for i=#s.pulses,1,-1 do
@@ -106,7 +114,7 @@ function S.observe(c,o,now,m,h)
     if not first then return end
     o.storm={source=first.source,origin=first.origin,id=first.id,frame=first.frame,at=first.at,
         lead=first.at-now,last=math.min(last,first.at+.56),after_offset=s.offset and now-s.offset<1.55 or false,
-        gap=first.gap,drift=first.drift}
+        gap=first.gap,drift=first.drift,reserved=first.reserved,x=first.x,z=first.z,child=first.child}
 end
 
 local neutral={cIdle=true,cIdleTurn=true,cMove=true,cMoveStop=true,cRun=true,cDash=true,
@@ -133,7 +141,8 @@ function S.guard(c,o,now,h,delay,blocked)
     local start=guard_time(o,h,delay)
     if not start or (o.drawn==false and math.abs(o.facing_bearing_deg or 180)>75 and not q.after_offset) then return end
     if q.lead<-.02 or q.lead>start+(o.guard_active and .54 or .31) then return end
-    if q.lead>start+.075 then
+    local padding=q.reserved and .123 or .075
+    if q.lead>start+padding then
         -- Avoid turning a held guard into a permanent block. Reset only
         -- when no physical body is nearby and the end animation fits.
         if o.guard_active and h=="cGuard" and q.lead>.28 and not s.released then
@@ -142,13 +151,16 @@ function S.guard(c,o,now,h,delay,blocked)
             return c:emit(now,.06,"release","reset guard before delayed current")
         end
         if not o.guard_active and q.lead<=start+.23 and (o.drawn or q.source=="point") then
+            if q.source=="point" and q.x and q.z and not q.reserved then
+                s.reserve={at=q.at,sample=now,x=q.x,z=q.z,id=q.id,child=q.child}
+            end
             return nil,"reserve precise guard for discharge"
         end
         return
     end
     if q.lead+.055<start or s.request_at and math.abs(s.request_at-q.at)<.14 then return end
     local hold=math.max(.32,q.last-now+.24)
-    s.request_at,s.cover,s.sent,s.released=q.at,now+hold,now,nil
+    s.request_at,s.cover,s.sent,s.released,s.reserve=q.at,now+hold,now,nil,nil
     s.pending={at=q.at,last=q.last,request=now,origin=q.origin,source=q.source,from=h,
         after_offset=q.after_offset}
     c.guard_until,c.next_evade=s.cover,now+.23

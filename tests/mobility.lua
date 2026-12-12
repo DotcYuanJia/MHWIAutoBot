@@ -29,6 +29,23 @@ for _, sample in ipairs({{-47,"forward_left"},{90,"right"},{179,"back"}}) do
     obs.facing_bearing_deg, obs.aim_kind, obs.aim_height, obs.aim_distance = 0,"head",1,3
     local charge = Combat.new():step(obs, 0)
     assert(charge.action == "charge" and charge.draw_direction == sample[2], "draw toward the part")
+    assert(charge.draw_yaw==sample[1],"keep the measured yaw for LS")
+end
+obs=encounter("cWalk",12)
+obs.move_action_enabled,obs.bearing_deg=true,-73.25
+local move=Combat.new({input_backend="gamepad"}):step(obs,0)
+assert(move.action=="approach" and move.move_yaw==-73.25 and move.sprint and move.steer_degrees==-18)
+assert(Combat.new({input_backend="keyboard"}):step(obs,0).action=="turn")
+do
+    local revive=encounter("cWalk",14)
+    revive.hunter_action_name="app.PlayerCommonAction.cFeintDieStand"
+    revive.hunter_motion_bank_id,revive.move_action_enabled=7,true
+    for _,id in ipairs({262,263,264,260,261,265}) do
+        revive.hunter_motion_id,revive.hunter_action_frame=id,53
+        assert(not Combat.new():step(revive,0))
+        revive.hunter_action_frame=87
+        assert((Combat.new():step(revive,0)~=nil)==(id==260 or id==261 or id==265))
+    end
 end
 obs = encounter("cWalk", 8)
 obs.drawn = true

@@ -727,6 +727,10 @@ def summarize(path, seconds):
                 hit_count=max((o.get("hit_count") or 0 for o in final_obs), default=0),
                 hunter_damage=max((o.get("hit_damage") or 0 for o in final_obs), default=0),
                 result=rows[-1].get("result_info"), loot=rows[-1].get("loot"),
+                trial_stop=rows[-1].get("trial_stop"),trial_end=rows[-1]["elapsed"],
+                trial_first=next((r["elapsed"]for r in rows if r.get("foreground") and r.get("phase")=="hunt"
+                                  and sighting(r) and not obs(r).get("mounted")
+                                  and (obs(r).get("distance") or 999)<=16),None),
                 begin=begin, duration=end-begin, decisions=decisions,
                 states=states, dispatch=dispatch, intents=intents, damage=damage, longest=longest, mix=mix,
                 near=near, idle_orders=idle_orders,
@@ -748,6 +752,7 @@ def report(paths, seconds):
         loot = latest["loot"] or {}
         outcome = {"complete":"已通关并完成结算", "failed":"任务失败",
                    "unconfirmed":"未确认通关", "blocked":"运行中止"}.get(latest["final_phase"], "未记录终局")
+        if latest.get("trial_stop"):outcome="短测停止，未等待任务结算"
         damage_line = f"主猎人命中回调累计 {latest['hit_count']} 次，共 {latest['hunter_damage']:.1f} 伤害。"
         if latest.get("king"):
             full=latest["king"]["full"]
@@ -755,6 +760,16 @@ def report(paths, seconds):
                          if full["callback_time"]>0 else "缺少可比较的前台主猎人伤害回调。")
         lines += [f"**{goal.get('title', '无言的闪光')}** · {latest['name']} · {outcome}", "",
                   f"目标血量从 {latest['target_start']:.1f} 到最后读数 {latest['target_last']:.1f}。"+damage_line]
+        if latest.get("trial_stop"):
+            reason=latest["trial_stop"]
+            stop={"contact budget reached":"已达到接敌时限","no contact within travel budget":"赶路超时",
+                  "two complete swings without a matching hit":"连续两刀未观察到对应伤害回调",
+                  "faint after contact":"接敌后体力归零"}.get(reason)
+            if not stop and reason.startswith("critical contact, HP -"):
+                stop="一次接触期间体力净降 "+reason.rsplit("-",1)[-1]+" 点"
+            duration=latest["trial_end"]-latest["trial_first"] if latest["trial_first"] is not None else None
+            clock=f"下鸟后首次进入目标 16 米内至停止共 {duration:.2f} 秒。" if duration is not None else ""
+            lines+=["",clock+(stop or reason)+"，控制器停止输入。游戏本身可能继续计时。"]
         if result:
             lines += ["", f"结算记录显示 {result.get('members', '未知')} 名猎人，"
                       f"任务用时 {(result.get('clear_time_ms') or 0)/1000:.2f} 秒，"

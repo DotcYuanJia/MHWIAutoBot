@@ -141,4 +141,20 @@ for _,change in ipairs({
     local a=Sneak.new():step(obs,100)
     assert(not a or a.action~="sneak_attack")
 end
-print("Sneak: rear steering, sheathing, one-shot target-verified F, native action/hit confirmation and fallback passed")
+do
+    local pad=Sneak.new({input_backend="gamepad"})
+    local o=close_rey()
+    o.hunter_action_name="app.PlayerCommonAction.cRun"
+    o.sneak.behind,o.sneak.sight_match=true,false
+    o.sneak.target_bearing,o.sneak.rear_distance,o.distance=8,9,12
+    local move=pad:step(o,100)
+    assert(move.stick==1 and move.duration>.20 and not move.sprint)
+    o.sneak.at=108
+    local _,why,report=pad:step(o,108)
+    assert(why=="opening_window_expired" and not report.handled)
+    o.distance,o.sneak.at,o.sneak.sight_match=7.5,108.1,true
+    assert(pad:step(o,108.1).action=="sneak_attack")
+    o.sneak.at=108.2
+    assert(not pad:step(o,108.2) and pad.report.attempts==1)
+end
+print("Sneak: rear steering, sheathing, late prompt, one-shot input and hit confirmation passed")

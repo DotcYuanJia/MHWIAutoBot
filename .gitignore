@@ -3,6 +3,8 @@ __pycache__/
 .venv/
 .env
 backups/
+trash/
+release/
 runs/
 calibration/runs/
 calibration/native/*.json

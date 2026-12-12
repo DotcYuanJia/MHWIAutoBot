@@ -68,6 +68,19 @@ function Edge.selection(c,o,now,cursor,intent,detail)
         c.sharpen_select=job
     end
     if not job then return end
+    -- 96af2f at 584.47: the autopilot flag cleared briefly while the
+    -- mount landed 171 m from the monster. Retain selection, never use
+    -- the whetstone or move the cursor until navigation is confirmed again.
+    if o.mount_navigating~=true and o.mounted and o.playing and o.target_found
+        and o.target_unique_index==job.uid and o.in_combat==false and (o.distance or 0)>95
+        and not (o.damage_action or o.prone or o.item_pending or o.loading or c.rescue)
+        and not intent and detail=="riding to target" and now<=job.expires then
+        job.pause=job.pause or now
+        if now-job.pause<=1.15 then
+            job.matched=nil
+            return true,nil,"wait_navigation"
+        end
+    else job.pause=nil end
     if (intent and not intent.riding_maintenance) or (not intent and detail~="riding to target")
         or not Edge.travel(o,true) or not o.playing or not o.target_found or o.target_unique_index~=job.uid
         or o.damage_action or o.prone or o.item_pending or o.sharpness_full or c.rescue

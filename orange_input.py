@@ -46,14 +46,11 @@ def _number(value, default):
     return default
 
 
-class Executor:
+class GameWindow:
+    """Use the foreground process image, never a partial window title."""
+    backend = "readonly"
     def __init__(self, game_exe: Path):
         self.game_exe = game_exe.resolve()
-        self.held = {}
-        self._action = None
-        # Relative mouse counts are sensitivity-dependent. Bearing feedback
-        # supplies another, smaller turn if the previous correction undershoots.
-        self.mouse_counts_per_degree = 3.0
         self._user = ctypes.WinDLL("user32", use_last_error=True)
         self._kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         self._user.GetForegroundWindow.argtypes = []
@@ -64,9 +61,6 @@ class Executor:
         self._kernel.QueryFullProcessImageNameW.argtypes = [
             wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
         self._kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-        self._user.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_Input), ctypes.c_int]
-        self._user.SendInput.restype = wintypes.UINT
-        atexit.register(self.release)
 
     def foreground(self) -> bool:
         hwnd = self._user.GetForegroundWindow()
@@ -84,6 +78,44 @@ class Executor:
             return Path(image.value) == self.game_exe
         finally:
             self._kernel.CloseHandle(handle)
+
+    def poll(self):
+        pass
+
+    def release(self):
+        pass
+
+    def close(self):
+        pass
+
+    def apply(self, intent, **kwargs):
+        raise RuntimeError("Read-only operation cannot send input")
+
+
+def controller_for(exe: Path, backend="gamepad", *, read_only=False):
+    if read_only:
+        return GameWindow(exe)
+    if backend=="gamepad":
+        from gamepad_input import GamepadExecutor
+        return GamepadExecutor(exe)
+    if backend=="keyboard":
+        controller=Executor(exe)
+        controller.mouse_counts_per_degree=7.2
+        return controller
+    raise ValueError(f"Unknown input backend: {backend}")
+
+
+class Executor(GameWindow):
+    """Original keyboard/mouse backend, selected explicitly with --input keyboard."""
+    backend = "keyboard"
+    def __init__(self, game_exe: Path):
+        super().__init__(game_exe)
+        self.held = {}
+        self._action = None
+        self.mouse_counts_per_degree = 3.0
+        self._user.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_Input), ctypes.c_int]
+        self._user.SendInput.restype = wintypes.UINT
+        atexit.register(self.release)
 
     def _send(self, event):
         if self._user.SendInput(1, ctypes.byref(event), ctypes.sizeof(event)) != 1:
@@ -116,6 +148,10 @@ class Executor:
         self._send(event)
         return True
 
+    def close(self):
+        self.release()
+        atexit.unregister(self.release)
+
     def release(self):
         """Release only inputs this executor sent, also after focus has changed."""
         self._action = None
@@ -140,7 +176,10 @@ class Executor:
             if end <= now:
                 self._lift(key)
 
-    def apply(self, intent) -> bool:
+    def sprinting(self):
+        return {"w","shift"}.issubset(self.held)
+
+    def apply(self, intent, *, obs=None, phase="") -> bool:
         """Replace the previous action. Caller supplies each fresh intent once."""
         self.poll()
         if isinstance(intent, str):

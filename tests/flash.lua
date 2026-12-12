@@ -43,4 +43,48 @@ for _,ed in ipairs({{target_proof=false},{flash_aim_source="root"},{flash_target
     flash=Flash.new(goal,source);step(0);assert(step(2)==nil and loads==1)
 end
 assert(Flash.new({enemy_symbol="EM0156_00_0"},source):step(sample(),100,true)==nil)
+local rey={enemy_symbol="EM0156_00_0",asset_id="600100",mission_id=450,legendary_id=2,enemy_id=23}
+flash=Flash.new(rey,source)
+o=sample()
+o.quest_id,o.target_id,o.target_legendary,o.target_object_address=450,23,2,"ptr"
+o.target_profile,o.weapon_type="rey_dau",0
+o.enemy_state={flash_active=false,flash_accepted=true,sample_at=10}
+o.action_name,o.motion_id,o.motion_bank_id,o.action_frame="app.Em0156_00Action.cToRailgunFly",169,50,15
+ammo.pouch,ammo.type,ammo.loaded=3,6,3
+assert(not step(10))
+assert(not step(10.3),"stale acceptance flag")
+o.enemy_state.sample_at=10.3
+o.action_frame=72
+assert(not step(10.33),"defend imminent cannon")
+o.action_frame=18
+o.flash_yaw_deg=25
+assert(step(10.35).action=="slinger_aim")
+o.slinger_aim_active,o.flash_yaw_deg=true,3
+o.storm={lead=.08}
+assert(not step(10.43))
+o.storm=nil
+assert(step(10.46).action=="slinger_shot")
+ammo.loaded=2
+o.enemy_state.flash_active,o.enemy_state.flash_started_at=true,10.52
+local _,_,r=step(10.58)
+assert(r.verified==1 and r.last.blinded_at==10.52)
+o.target_airborne=false
+step(10.7)
+assert(not step(11.45))
+assert(r.last.grounded_at and not step(11.65))
+local index=7
+source.cursor=function()return index,15,true end
+flash=Flash.new(rey,source)
+o.in_combat,o.mounted,o.mount_navigating,o.distance=false,true,true,185
+o.target_airborne,o.slinger_aim_active=false,false
+ammo.type,ammo.loaded=0,0
+assert(step(14).action=="next_item")
+index=15
+assert(step(14.25).action=="release")
+assert(not step(14.3))
+assert(step(14.4).action=="use_selected")
+assert(not step(15))
+o.mount_navigating=false
+flash=Flash.new(rey,source)
+assert(not step(16))
 print("Flash Pod: native identity gates, confirmed load and aim, priority, cooldown, conservation and three-shot cap passed")

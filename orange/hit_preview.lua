@@ -31,6 +31,16 @@ function P.hint(o,now)
     -- The first active key of 96/99 is zero. Waiting until then is late.
     local prior
     local action=(o.action_name or ""):match("[%.%+]([%w_]+)$")
+    -- 56/56 and 51/53 of the observed 315/316 trees entered 301/302.
+    -- Two were staggered. Project only a near, identified tree boundary;
+    -- the current heavy leaf is *not* itself the damaging motion.
+    if action=="cBladeSlam" and bank==50 and (id==315 or id==316) then
+        local n=o.motion_leaf
+        if not n or n.bank~=2 or not n.tree_end or n.tree_end<114 or n.tree_end>141
+            or not (n.id==295 or n.id==297 or n.id==298 or n.id==300) then return end
+        if n.tree_end-f>16 or f>n.tree_end+.4 then return end
+        prior,bank,id,f=id,2,id-14,f-n.tree_end
+    end
     if bank==2 and (id==95 or id==98) and f<=13.5 and
         (action=="cBladeSwingFly" or action=="cBladeSwing" or action=="cBladeSwingFromGlide") then
         prior,id,f=id,id+1,f-13
@@ -39,8 +49,10 @@ function P.hint(o,now)
     if not rows then return end
     for _,r in ipairs(rows) do
         if f<=r[5]+4 and f>=r[4]-21 then
+            local windup=prior==315 or prior==316
+            local rate=windup and ((o.enemy_state or {}).angry and 70 or 63) or P.rate(o)
             return {id=id,bank=bank,from=prior,request=r[3],binding=r[6],
-                start=now+(r[4]-f)/P.rate(o),finish=now+(r[5]-f)/P.rate(o),at=now}
+                start=now+(r[4]-f)/rate,finish=now+(r[5]-f)/rate,at=now}
         end
     end
 end

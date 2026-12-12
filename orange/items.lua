@@ -109,7 +109,11 @@ end
 -- respects the user's pouch order and never assumes a numbered shortcut.
 function Items.cursor(name)
     local wanted
-    if name=="whetstone" then
+    if name=="flash_pod" then
+        local def=sdk.find_type_definition("app.ItemDef.ID")
+        local field=def and def:get_field("ITEM_0014")
+        wanted=field and field:get_data(nil)
+    elseif name=="whetstone" then
         local def=sdk.find_type_definition("app.ItemDef.ID")
         local field=def and def:get_field("ITEM_0019")
         wanted=field and field:get_data(nil)

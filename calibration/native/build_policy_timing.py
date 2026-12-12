@@ -10,6 +10,7 @@ from pathlib import Path
 ROUTES = {
     "dodge": ("_PreDodge", "_Dodge"), "guard": ("_Pre_Guard", "_Guard"),
     "sheathe": ("_PreWpOff", "_WpOff"),
+    "charge": ("_Pre_CHARGE", "_CHARGE"),
     "strong": ("_Pre_STORNG_CHARGE", "_STORNG_CHARGE"),
     "spirit": ("_Pre_SPIRIT_CHARGE", "_SPIRIT_CHARGE"),
     "side": ("_Pre_SIDE_SLASH", "_SIDE_SLASH"),
@@ -36,6 +37,8 @@ TRACKED = {
     "cCloseMove", "cCloseSlash", "cParrySlashHitM", "cParrySlashHitS", "cParrySlashHitL",
     "cPenetrateSlashHighHitFinish", "cPenetrateSlashHighHitWeakGround",
     "cWpMoveOff", "cWpDodgeOff", "cStealthAttack", "cKick", "cStrongSideSlash",
+    "cDownFaceUpStandUp", "cDownFaceDownStandUp", "cDownFaceUpToMove", "cDownFaceDownToMove",
+    "cSlidingSlash", "cSlidingSlashLand", "cSlidingSlash2", "cSlidingSlash2Land",
 }
 
 

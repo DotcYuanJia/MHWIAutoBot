@@ -64,7 +64,7 @@ function L.charge_check(c,o,now,h)
     if p.entered then status.state="exited";return true end
     if h=="cIdleToCharge" or h=="cWpMoveOn" then p.startup=true end
     if now>p.last then p.samples=p.samples+1;p.last=now end
-    local limit=p.startup and 1.25 or (p.from=="cVerticalSlash" or p.from=="cStrongVerticalSlash") and .82 or .48
+    local limit=p.startup and 1.25 or (p.critical or p.from=="cVerticalSlash" or p.from=="cStrongVerticalSlash") and .82 or .48
     status.state=p.startup and "startup" or "pending"
     if h=="cTackle" or (h and h~=p.from and h:match("Slash$"))
         or age>=limit and p.samples>=3 then
@@ -87,7 +87,7 @@ function L.record(c,o,now,intent,detail)
         then kind="evade"
     elseif a=="strafe" and o.combat_plan and o.combat_plan.prepare then kind="anticipate"
     elseif a=="use_item" then kind="item" end
-    o.decision_owner=kind
+    o.decision_owner=a=="blade_aim" and "tracking" or kind
     if not intent then return end
     c.order_id=(c.order_id or 0)+1
     intent.request_id=c.order_id

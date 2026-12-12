@@ -21,6 +21,26 @@ function Rider.read(c,o,now,h,move,crossing,through,recovery)
     local x,z=t.x-p.x,t.z-p.z
     local d=math.sqrt(x*x+z*z)
     if d<.2 then return end
+    -- 96af2f L4830: hovering inside the arrival zone counted as
+    -- migration until the first dive started, trapping the rider
+    -- in a 16 s orbit. Require slow displacement and a fresh head.
+    if c.config and c.config.input_backend=="gamepad" and move=="cSearchFly"
+        and o.target_airborne and o.mount_navigating and not rescue and not crossing
+        and not o.in_combat and (o.health_ratio or 0)>.50 and (o.head_age or 1)<.17
+        and math.abs(o.head_bearing_deg or 180)<28 and (o.body_attack_shapes or 0)==0
+        and p.y and t.y and math.abs(p.y-t.y)<=5.8 and not o.item_pending and now>=(c.next_mount or 0) then
+        local prev=c.hover
+        if not prev or prev.uid~=o.target_unique_index or now<=prev.at or now-prev.at>.48 then
+            c.hover={at=now,x=t.x,z=t.z,uid=o.target_unique_index}
+        elseif now-prev.at>=.225 then
+            local speed=math.sqrt((t.x-prev.x)^2+(t.z-prev.z)^2)/(now-prev.at)
+            c.hover={at=now,x=t.x,z=t.z,uid=o.target_unique_index}
+            if d>=13 and d<=23 and speed<=3.35 then
+                o.ride_orbit={mode="land_hover",distance=d,target_speed=speed}
+                return "dismount"
+            end
+        end
+    else c.hover=nil end
     local s=c.orbit
     if s and (s.uid~=o.target_unique_index or now<s.at or now-s.at>1.25) then
         c.orbit,s=nil,nil
@@ -58,7 +78,11 @@ function Rider.read(c,o,now,h,move,crossing,through,recovery)
     o.ride_orbit=info
     if not hazard and now>=(c.next_mount or 0) and math.abs((p.y or 0)-(t.y or 0))<6 then
         local punish=(recovery or 0)>145 and (o.aim_distance or 99)<13 and (o.aim_age or 1)<.18
-        if not hurt and (d<=15.5 or (d<=20 and punish)) then
+        local brake=c.config and c.config.input_backend=="gamepad" and o.motion_bank_id==2
+            and (o.motion_id==153 or o.motion_id==154) and move and move:find("Glide",1,true)
+            and (o.action_frame or 0)>18 and d<=21 and (o.head_distance or 99)<17
+            and (o.head_age or 1)<.175 and math.abs(o.bearing_deg)<49 and not o.ground_events
+        if not hurt and (d<=15.5 or (d<=20 and punish) or brake) then
             info.mode="land"
             return "dismount"
         end
@@ -102,7 +126,12 @@ function Rider.read(c,o,now,h,move,crossing,through,recovery)
     end
     info.mode=crossing and "cross" or hurt and "orbit" or "intercept"
     info.sector,info.side,info.inward=best,s.sign,math.cos(math.rad(best*45-o.bearing_deg))
-    return "strafe",{direction=headings[best+1],sprint=(ray~=nil and ray~=false) or (crossing=="wing" and math.abs(info.inward)<.60)
+    local yaw=o.bearing_deg+s.sign*angle
+    -- Preserve the winning sector for measured beam or wing evasions.
+    local smooth=not crossing and not ray and math.abs((yaw-best*45+180)%360-180)<=22.5
+        and (d<radius+3 or math.cos(math.rad(angle))>=0)
+    return "strafe",{direction=headings[best+1],move_yaw=smooth and yaw or nil,
+        sprint=(ray~=nil and ray~=false) or (crossing=="wing" and math.abs(info.inward)<.60)
         or not hurt and d>24 and s.speed<3.5,duration=.24}
 end
 return Rider

@@ -144,7 +144,9 @@ observation.inventory={well_done_steak=5}
 local selected = 1
 package.loaded["orange.items"].cursor = function() return selected,8,true end
 current={action="use_item",item="well_done_steak"}
-assert(tick(30,"meal").intent.action=="next_item")
+local cursor=tick(30,"meal")
+assert(cursor.intent.action=="next_item" and cursor.obs.selected_item_id==1
+    and cursor.obs.wanted_item_id==8 and cursor.obs.selected_item_usable==true)
 selected=8
 assert(not tick(30.3,"meal").intent)
 assert(tick(30.45,"meal").intent.action=="use_selected")

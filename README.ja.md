@@ -1,129 +1,54 @@
 # MHWIAutoBot
 
-**[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)**
+[English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [MIT](LICENSE)
 
-Windows（Steam）版『モンスターハンターワイルズ』で大剣を使う、自動狩猟の実験プロジェクトです。対象はオフラインのソロプレイ（オトモアイルー同行）です。[MIT ライセンス](LICENSE)
+Steam 版『モンスターハンターワイルズ』のオフライン用ソロ狩猟ボットです。大剣のハンターとオトモアイルーで、受注から狩猟、剥ぎ取り、報酬の受け取り、帰還までを自動で進めます。
 
-目標は、画面に映る情報と通常のゲームパッド入力だけで狩猟を完遂することです。プレイヤーがクエストを指定したら、受注、補給、移動、索敵、戦闘、剥ぎ取り、報酬の受け取りまで自動で進めます。戦闘ではモンスターの予備動作を見分け、攻撃できる隙を狙い、危険が迫ったら自分の動作を中断できるようにします。
+**歴戦王レ・ダウ · クエスト `600100` · 18分30秒40 · 力尽きた回数 0**
 
-**この目標はまだ実現していません。** 現在の試作版は REFramework（REF）でゲーム内の状態を読み取り、Lua のルールで判断し、主に Python からキーボードとマウスの入力を送ります。一部のクエスト・アイテム操作もゲーム内部の機能に依存します。画面だけでの認識やゲームパッド操作は未実装です。
-
-[実機デモ](#実機デモ) · [現在の実装](#現在の実装) · [開発予定](#開発予定) · [はじめての実行](#はじめての実行) · [狩猟結果](#狩猟結果) · [練習と振り返り](#練習と振り返り)
-
-## 実機デモ
+仮想 Xbox コントローラーが標準になりました。翼の連続なぎ払いと折り返し滑空に合わせて位置を調整し、相殺斬り上げ、ガード、追撃を使い分けます。
 
 <p align="center">
-  <img src="docs/media/rey-roar-tackle.gif" width="49%" alt="" />
-  <img src="docs/media/rey-perfect-guard.gif" width="49%" alt="" />
-</p>
-<p align="center">
-  <img src="docs/media/rey-offset.gif" width="49%" alt="" />
-  <img src="docs/media/rey-wake-up.gif" width="49%" alt="" />
+  <img src="docs/media/rey-roar-tackle.gif" width="49%" alt="咆哮にタックル" />
+  <img src="docs/media/rey-perfect-guard.gif" width="49%" alt="ジャストガード" />
+  <img src="docs/media/rey-offset.gif" width="49%" alt="相殺斬り上げ" />
+  <img src="docs/media/rey-wake-up.gif" width="49%" alt="睡眠爆破" />
 </p>
 
-### 咆哮をタックルで受け、真・溜め斬りを当てる
+[REFramework](https://github.com/praydog/REFramework) でゲームメモリを読み、Lua で判断し、Python で操作します。受注や一部のアイテム操作にはゲーム内部の機能を使います。最終目標は画面認識とコントローラー入力だけでの狩猟です。
 
-![リオレウスが頭を上げて咆哮。ハンターが溜め中にタックルし、真・溜め斬りを当てる。](docs/media/roar-tackle.gif)
+## はじめに
 
-リオレウスが頭を上げたとき、ハンターはすでに溜め動作に入っていました。咆哮モーションの 17 フレーム目でタックルを要求し、咆哮の前後でゲーム側の動作を確認しました。耳をふさぐ動作は発生せず、体力は 150 のままでした。溜め直した後の二撃目は 516 ダメージ。別の試行では咆哮へのジャストガードも確認しています。
-
-### 爪攻撃と追撃のかみつきを連続回避
-
-![リオレウスの急降下を右後方に、続くかみつきを左に回避して追いかける。](docs/media/claw-bite.gif)
-
-どちらもゲーム側で回避動作を確認し、その間はダメージを受けませんでした。二度目の回避後、すぐに追撃に移っています。
-
-### 連続ブレスを横方向に回避
-
-![上空のリオレウスが続けて火を吐き、ハンターが右へ二度回避して炎を避ける。](docs/media/fire-dodge.gif)
-
-リオレウスの三つの GIF は、同じリオレウスの狩猟（クエスト ID `620011`）の録画から切り出したものです。元の録画での開始位置は 01:08.65、02:14.05、02:53.03。字幕を加え、要所はスロー再生にしています。この回ではボットが討伐し、報酬の受け取りは手動で行いました。
-
-## 現在の実装
-
-| 項目 | 現在の仕組み |
-| --- | --- |
-| 状態取得 | [REFramework と Lua](orange/sensors.lua) でハンター・モンスターの状態、アニメーションフレーム、関節、体力、アイテムを取得。[脅威の観測](orange/threats.lua) では距離と方向を扱います。 |
-| 戦闘判断 | [大剣のルール](orange/combat.lua) が技、[次の動作予測](orange/anticipation.lua)、キャンセル可能な区間、間合いを基に、攻撃継続・タックル・ガード・回避・納刀して移動を選びます。 |
-| クエスト進行 | [Lua ランタイム](orange/runtime.lua) が受注、補給、追跡、戦闘、リザルトを管理します。一部はゲーム内部の機能に依存します。 |
-| 入力 | [Python コントローラー](bot.py) と Lua がローカルの JSON でやりとりし、[Windows 入力処理](orange_input.py) が前面のゲームにキーボード・マウス入力を送ります。 |
-| 検証 | [ヒットイベント](orange/hits.lua) と[狩猟レポート](analyze_hunt.py) を使い、送った入力と実際の動作・ダメージ・結果を区別します。 |
-
-## 開発予定
-
-1. **録画とテレメトリをオフラインで照合する。** モンスターの予備動作、ハンターの姿勢、体力、スタミナ、アイテムを画面から識別し、技ごとに誤検出・見逃し・検出遅延を測ります。
-2. **戦闘入力をゲームパッドに移す。** トレーニングエリアでスティック、カメラ、ボタンのタイミングを調整し、実戦でキャンセルが間に合うか確認します。
-3. **実行時の内部状態への依存をなくす。** REF を切った状態で、キャンプ出発から帰還までを完遂し、クリア率、タイム、力尽きた回数、手動介入の回数を記録します。
-
-ここまでが今後の計画です。歴戦王レ・ダウの試験クエスト（`600100`）は、開始から報酬受け取りまでの完全自動クリアをまだ確認していません。
-
-## はじめての実行
-
-Windows、インストール済みの Steam 版ゲーム、Python 3.10 以上、対応する [REFramework](https://github.com/praydog/REFramework) が必要です。Python コントローラーは標準ライブラリのみを使用します。オフラインのソロ環境を使用してください。
-
-1. Steam ライブラリでゲームを右クリックし、**管理 → ローカルファイルを閲覧**から `MonsterHunterWilds.exe` のあるフォルダーを開きます。REFramework の手順に従い、ゲーム起動後に `reframework\autorun` ができたことを確認してください。
-2. `bot.py` があるプロジェクトフォルダーで PowerShell を開き、実行後にゲームフォルダーのパスを入力します。
-
-   ```powershell
-   $gameDir = Read-Host "Game directory containing MonsterHunterWilds.exe"
-   python bot.py install --game "$gameDir"
-   ```
-
-3. ゲームを開いている場合は REFramework で **ScriptRunner → Reset scripts** を選んでパネルを閉じます。自分のオフラインセーブを読み込み、大剣を装備し、キーボード・マウスの初期設定でキャンプに待機します。
-4. 同じ PowerShell でクエストを確認し、狩猟を開始したらゲームを前面に戻します。
-
-   ```powershell
-   python bot.py list --quest 620011
-   python bot.py check --quest 620011 --game "$gameDir"
-   python bot.py run --quest 620011 --game "$gameDir"
-   ```
-
-インストール後は `Start Hunt.cmd` からもクエストを選べます。何も入力せず Enter を押すと `600100` を選びます。ランチャーとコマンドの案内は英語です。クエスト名とモンスター名の表示には既存の簡体字中国語カタログを使うため、選択にはクエスト ID が確実です。中国語の正式名称でも指定できます。
-
-ゲームが前面でなくなると入力は一時停止します。**F8 でボットを止めて手動に戻せます。** 接続状態が確認できないときはゲーム側のスクリプトを読み直し、`python bot.py status --game "$gameDir"` で状態を確認します。Steam ライブラリは自動で検索できます。必要に応じて環境変数 `MH_WILDS_GAME_DIR` でも指定できます。
-
-- `python bot.py restock` はキャンプで手持ち・保管分から補給します。
-- `python bot.py run --quest 620011 --resume` は指定のクエストが進行中の場合にだけ引き継ぎます。
-- `python bot.py drill --quest 620011` は実際の狩猟を開始します。アイテムを消費することがあり、ログと同じ場所に Markdown レポートを出します。
-
-## 狩猟結果
-
-タイムはゲーム内のリザルト表示です。完全自動の回では、剥ぎ取り 3 回、報酬の受け取り、リザルト画面を閉じたことまで確認しています。
-
-| 試行 | ゲーム内タイム | 力尽きた回数 | 結果 |
-| --- | ---: | ---: | --- |
-| `f06b5a` · `600100` | 25:00.75 | 0 | 完全自動 |
-| `99a139` | 6:18.45 | 0 | 完全自動 |
-| `c92539` | 7:36.88 | 0 | 完全自動 |
-| `e04d54`（GIF の試行） | 5:32.94 | 0 | 自動討伐、報酬は手動 |
-| `8c726e` | 8:12.62 | 1 | 勝利判定の修正後、リザルトまで完全自動 |
-
-試行ごとに戦闘ルールの版やモンスターの体力が異なり、この結果だけではクリア率を見積もれません。受注可否はセーブデータとイベント状況によって変わります。
-
-## 練習と振り返り
-
-トレーニングエリアで大剣を装備し、タルの標的の近くに立ちます。最初のコマンドは実際に入力を送るため、起動後はゲームにフォーカスを戻してください。
+64 ビット版の Windows と Python 3.10 以降、REFramework、ソロ用セーブデータが必要です。パッド操作にはアーカイブ済みの [ViGEmBus 1.22.0](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0) を別途インストールします。リポジトリ直下で実行してください。
 
 ```powershell
-python calibrate.py measure --suite combo --condition dummy --game "$gameDir"
-python calibration/analyze.py
+python gamepad_runtime.py
+python bot.py install
 ```
 
-練習時のサンプルは `calibration/runs` に、レポートは `calibration` に保存します。プロジェクトのルートから直近の狩猟ログを確認できます。
+ゲームが起動中なら、REFramework の **ScriptRunner → Reset scripts** を選んでパネルを閉じます。オフラインのキャンプで大剣を装備し、Xbox の標準ボタン配置と長押しの集中モードを選びます。
+
+`Start Hunt.cmd` を開き、クエスト ID を入力するか Enter で `600100` を選び、ゲームに戻ります。**F8 で入力を停止**します。停止後もクエストの時間は進む場合があります。狩猟ではアイテムを消費します。
+
+キーボードとマウスを使う場合、ドライバーと最初のコマンドを省き、`python bot.py run --quest 600100 --input keyboard` で開始します。
+
+<details>
+<summary>その他のコマンドとオフラインテスト</summary>
+
+`MH_WILDS_GAME_DIR` でゲームのフォルダーを指定できます。`check` の実行中はゲームに戻ってください。
 
 ```powershell
-$huntLog = Get-ChildItem .\runs\*.jsonl | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-python -X utf8 analyze_hunt.py "$($huntLog.FullName)"
+python bot.py list --quest 600100
+python bot.py check --quest 600100
+python bot.py --help
 ```
 
-`intent` はボットの判断、`dispatch=sent` は Windows への入力送信を表します。実際に動いたか、攻撃が当たったかは、観測された動作やヒットイベントで確認してください。`phase=complete` は勝利と精算を確認、`failed` はゲーム内の失敗、`unconfirmed` は証拠不足を示します。
+```powershell
+python -m pip install numpy lupa
+python -B -X utf8 -m unittest discover -s tests
+python -B -X utf8 tests/run_lua.py
+```
 
-ゲームから次の動作要求を取得できないときは、[派生ルール](orange/attack_routes.lua)で予測します。録画の試行では照合できた 35 件中 31 件が一致し、一致例の先行時間の中央値は約 0.94 秒でした。ゲーム側の次動作要求の観測は 3 件だけで、先行時間は約 53～85 ミリ秒です。いずれも同じ試行の一部であり、全体の予測精度や回避率を示しません。
+</details>
 
-## 開発とライセンス
-
-Python のテストは `python -m unittest discover -s tests`、Lua 5.4 のテストは PowerShell で `Get-ChildItem tests/*.lua | ForEach-Object { lua $_.FullName }` を実行します。実行に必要なクエスト・動作インデックスは同梱しており、[追加の計測・再構築ツール](calibration/native/README.md) はインデックスを作り直す場合だけ必要です。生のゲームログは Git の管理対象外です。
-
-MHWIAutoBot は仮のプロジェクト名です。互換性のため、スクリプトの入口 `OrangeAutoBot.lua` とデータ保存先 `reframework/data/OrangeAutoBot/` は変更していません。
-
-オリジナルコードは [MIT ライセンス](LICENSE) です。ゲームの映像および第三者のコンテンツは各権利者に帰属します。詳細は[配布に関する注意](NOTICE.md)を参照してください。本プロジェクトはオフラインのソロ実験を対象とする非公式ツールです。
+以前の映像 · [咆哮](docs/media/roar-tackle.gif) · [回避](docs/media/claw-bite.gif) · [ブレス](docs/media/fire-dodge.gif) · [配布について](NOTICE.md)

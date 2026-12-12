@@ -15,8 +15,11 @@ function P.read(o,now)
     if q.source=="active" then
         if o.body_attack_at~=q.at or (o.body_attack_shapes or 0)<1 or (q.total or 0)>o.body_attack_shapes then return end
     elseif q.source=="joints" then
+        local slam=o.motion_bank_id==50 and (o.motion_id==315 or o.motion_id==316)
+            and q.from==o.motion_id and q.destination==o.motion_id-14 and q.request==9 and q.danger_set==9
+            and q.total==24 and (o.action_name or ""):match("[%.%+]cBladeSlam$")
         if q.state~="preview_risk" or q.tracks~=q.total or (q.total or 0)<1 or not q.entry
-            or (o.body_attack_shapes or 0)>0 or o.motion_bank_id~=2 then return end
+            or (o.body_attack_shapes or 0)>0 or o.motion_bank_id~=2 and not slam then return end
     else return end
     return q
 end
@@ -25,7 +28,10 @@ function P.threat(q)
     if not q then return end
     if q.eta then
         -- A modelled pre-key is a warning, never a confirmed contact.
-        if q.source=="joints" then return q.eta<=.17,q.eta end
+        if q.source=="joints" then
+            local early_slam=q.danger_set==9 and (q.from==315 or q.from==316)
+            return q.eta<=(early_slam and .127 or .17),q.eta
+        end
         return true,q.eta
     end
     if q.state=="separated" and q.complete then return false end

@@ -27,6 +27,7 @@ local o={target_position=owner.root,player_position=pos(10,0,-2),bearing_deg=0,d
 B.sample(owner,o,10.04)
 local sector=B.route(o,10.04,"cToRailgunFly",107)
 assert(sector and o.beam_risk.gap<0 and o.beam_risk.count==5)
+assert(o.beam_risk.direct_gap>0 and o.beam_risk.fan_gap==o.beam_risk.gap)
 assert(B.hold(o,10.04,.11)>.5)
 o.mounted=true
 assert(B.ride(o,10.04,"cToRailgunFly") and o.beam_risk.mounted)

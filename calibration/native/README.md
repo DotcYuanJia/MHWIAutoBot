@@ -6,6 +6,8 @@ For everyday installation, hunting, and replay, use the bundled `orange/quests.j
 
 Rebuilding static data requires your own game installation, PowerShell 7 (`pwsh`), .NET 10, and a compatible ReWildTool checkout. Supply the external tool and metadata separately; this repository contains only the scripts that call them.
 
+[Rey Dau decision evidence](rey_decisions.py) is optional. The extraction reads local archives, computes the motion and decision indexes, and writes `rey_decisions.json` in this directory. Use `--check` to compare with your own previous extraction. Keep the resulting game data local.
+
 - `tools/ReWildTool/bin/Release/net10.0/` contains ReWildTool.exe, ReWildTool.dll, REE-Lib.dll, ReExtractor.Core.dll, ZstdSharp.dll, and Standart.Hash.xxHash.dll.
 - `tools/meta/` contains MHWS_STM.list, rszmhwilds.json, and il2cpp_cache.json for the installed game version.
 - Static parsing depends on ReWildTool's WildsPakStack, RszJsonConverter, and the GetRszOption and GetEnumMaps methods in Program. Check the signatures when changing versions.
@@ -20,6 +22,7 @@ python calibration/native/extract_actions.py --game "$gameDir" --tools-root "$to
 python calibration/native/rey_motion.py --enemy em0156 --game "$gameDir" --tools "$toolsDir"
 python calibration/native/rey_motion.py --enemy em0002 --game "$gameDir" --tools "$toolsDir"
 python calibration/native/enemy_ai.py --game "$gameDir" --tools "$toolsDir"
+python calibration/native/rey_decisions.py --game "$gameDir" --tools "$toolsDir"
 python calibration/native/extract_quests.py --game "$gameDir" --tools "$toolsDir" --output quests.candidate.json
 ```
 

@@ -4,8 +4,8 @@ local now = 0
 os.clock = function() return now end
 local enums = {POUCH=0, BOX=1, DefaultBox=0, DefaultPouch=1, ITEM_0000=1,
     ITEM_0196=169, ITEM_0194=167, ITEM_0001=2, ITEM_0003=4, ITEM_0152=125, ITEM_0202=175,
-    ITEM_0223=196, ITEM_0013=14, ITEM_0004=5, ITEM_0204=177, ITEM_0010=11}
-local needs = {[1]=10,[169]=5,[167]=5,[2]=10,[4]=2,[125]=10,[175]=3,[196]=2,[14]=2,[5]=1,[177]=2,[11]=3}
+    ITEM_0223=196, ITEM_0013=14, ITEM_0014=15, ITEM_0004=5, ITEM_0204=177, ITEM_0010=11}
+local needs = {[1]=10,[169]=5,[167]=5,[2]=10,[4]=2,[125]=10,[175]=3,[196]=2,[14]=2,[15]=3,[5]=1,[177]=2,[11]=3}
 local stocks, hooks, camp, mode, native_calls, ammo_calls, accepted
 local function reset(native)
     now, camp, mode, hooks, native_calls, ammo_calls, accepted = 0, true, native, {}, 0, 0, -1

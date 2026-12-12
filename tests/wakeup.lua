@@ -166,3 +166,31 @@ assert(not w:step(s,.7,"cIdle"))
 assert(w.run.alternate and w.run.line.adjusted and not w.run.done)
 assert(w:step(s,.9,"cIdle").action=="strafe")
 print("Sleep: around the neck and one barrel-safe slope adjustment passed")
+do
+    local pad,r=start()
+    pad.pad=true
+    r.quest_id,r.target_id,r.target_legendary=450,23,2
+    r.inventory={}
+    r.player_position={x=9,y=0,z=0}
+    r.head_height=3.65
+    r.barrel_entities={{uid=42,position={x=-1,z=.1}}}
+    pad.run.confirmed=1
+    assert(not pad:step(r,.2,"cIdle"))
+    assert(not pad:step(r,.7,"cIdle"))
+    assert(pad.run.done and pad.run.steep_height==3.65 and not pad.run.alternate)
+end
+-- e67c96. A solid obstacle on the outside of the neck kept the player
+-- in a moving animation while their actual position did not advance.
+w,s=start()
+s.target_anatomy="rey_dau"
+s.player_position={x=-2.4,y=0,z=2.4}
+s.head_bearing_deg=160
+s.hunter_action_name="app.PlayerCommonAction.cRun"
+local a=w:step(s,.22,"cRun")
+assert(a and w.run.skirt=="out")
+local b=w:step(s,1.46,"cRun")
+assert(w.run.skirt=="along" and a.direction~=b.direction)
+w:step(s,2.65,"cRun")
+assert(w.run.switched and w.run.skirt=="out")
+w:step(s,4.0,"cRun")
+assert(w.run.skirt=="clear" and w.run.stage=="space")

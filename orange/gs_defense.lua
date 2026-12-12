@@ -106,6 +106,11 @@ function GS.contact(o,move,eta)
         aim,set,light=85,2,true
     elseif move=="cTailSlam" and (i==256 or i==257) and f<=70 then
         aim,set=63,8
+    elseif o.exchange and move=="cTailSwing" and (i==187 or i==188) and f<=225 then
+        if f<=124 then aim,set,light=101,3,true else aim,set,light=174,15,true end
+    elseif o.exchange and (move=="cTailAttackBackStep" or move=="cTailAttackBackStepToFly")
+        and (i==106 or i==107 or i==108 or i==110) and f<=65 then
+        aim,set,light=28,3,true
     elseif move=="cStungun" and (i==78 or i==79) and f<=43 then
         aim,set=34,1
     else return end

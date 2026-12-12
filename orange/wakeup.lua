@@ -9,7 +9,16 @@ local function length(x,z) return math.sqrt(x*x+z*z) end
 local function point(p) return p and type(p.x)=="number" and type(p.z)=="number" end
 local directions = {"forward","forward_right","right","back_right","back","back_left","left","forward_left"}
 local idle = {cIdle=true,cRunStop=true,cMoveStop=true,cDashStop=true,cWalkStop=true}
+-- Natural nest sleep has get_IsSleep=false, get_IsSleepSelf=true.
+-- Enter only after the Seikret delivered us to the actual body. A
+-- distant sighting of 4/41 must never consume the approach budget.
+local function nest(o)
+    return o.quest_id==450 and o.target_id==23 and o.target_anatomy=="rey_dau" and o.target_legendary==2
+        and o.target_found and o.target_unique_index and short(o.action_name)=="cSleep" and o.sleep_self==true
+        and o.motion_bank_id==4 and o.motion_id==41 and o.mounted==false and (o.distance or 99)<=21
+end
 function Wake.loop(o)
+    if nest(o) then return true end
     if o.motion_bank_id~=4 or o.sleep_active==false then return false end
     -- c72561: 3/27 -> 4/41 (sleep flag still on) -> 3/30 (awake).
     if o.motion_id==41 then return o.target_anatomy=="rey_dau" and o.sleep_active==true end
@@ -17,9 +26,11 @@ function Wake.loop(o)
 end
 function Wake.sleeping(o)
     local name = short(o.action_name)
-    return name=="cDamageSleep" or name=="cToDamageSleepFallDown"
+    return name=="cDamageSleep" or name=="cToDamageSleepFallDown" or nest(o)
 end
-function Wake.new(config) return setmetatable({items=(config or {}).items or {}}, Wake) end
+function Wake.new(config)
+    return setmetatable({items=(config or {}).items or {},pad=config and config.input_backend=="gamepad"},Wake)
+end
 
 local function order(r,now,delay,action,fields)
     r.next_at=now+delay
@@ -85,6 +96,7 @@ local function walk(r,o,now,dx,dz)
     local dt=math.min(.36,math.max(.055,(d-.32)/5.5))
     r.stop_at=now+dt+.18
     return order(r,now,dt*.78,"strafe",{direction=directions[math.floor((yaw+22.5)/45)%8+1],
+        move_yaw=yaw,stick=d<1.25 and .65 or d<2.2 and .83 or 1,
         sprint=d>9,duration=dt})
 end
 
@@ -93,6 +105,34 @@ end
 -- Add ~1.4 m of clearance, leaving the heavy contact near 5.2 m.
 -- An estimate only; the first actual hit is captured in hits.lua.
 local START=9.0
+-- Both Xbox light hits on R_Horn1 were on uphill lines (+2.35 m and
+-- +2.45 m at draw). Use horizontal clearance to the near horn as well
+-- as Head. Freeze the allowance once settled to avoid oscillation.
+function Wake.pad_spacing(r,o)
+    if r.retry or r.spacing or o.target_anatomy~="rey_dau" then return end
+    local h,p=o.head_position,o.player_position
+    if not (point(h) and point(p) and r.ax and r.az and o.head_height and (o.head_age or 1)<.18)
+        or length(p.x-h.x,p.z-h.z)<7.5 then return end
+    local near,cross=0,99
+    for _,q in ipairs(o.horn_points or {}) do
+        local v=q.pos
+        if point(v) and (q.name=="L_Horn1" or q.name=="R_Horn1") then
+            local x,z=v.x-h.x,v.z-h.z
+            local a=x*r.ax+z*r.az
+            local side=math.abs(x*r.az-z*r.ax)
+            if a>near and a<=4.6 and side<2.4 then near,cross=a,side end
+        end
+    end
+    local rise=math.min(.58,math.max(0,(o.head_height-1.4)*.68))
+    -- 7d5a01 L1116 s: a low horn projected 1.27 m forward and was
+    -- almost on the blade centreline. Do not change the successful
+    -- low approach where the near horn was 0.40 m off the line.
+    if o.head_height<-.87 and near>1.10 and cross<.26 then rise=math.max(rise,.53) end
+    local margin=math.min(.83,rise+math.max(0,near-1.2)*.18)
+    if margin>.09 then
+        r.spacing,r.horn_projection,r.slope_height,r.horn_lateral=START+margin,near,o.head_height,cross
+    end
+end
 -- Barrel placement is relative to the hunter's facing. In 9530c4 the
 -- hunter coasted forward during cRunStop and the first barrel ended up
 -- 2.53 m in front of Head. Predict the drop before using the item bar.
@@ -155,8 +195,30 @@ local function skirt(r,o,now,hx,hz)
     if not r.skirt or r.skirt=="clear" then return end
     if along>=1.5 then r.skirt="clear";return end
     if side>=4.35 then r.skirt="around" end
+    -- e67c96 L2450: the skull stayed 2.4m to the side but the
+    -- outside waypoint was pinned against the wall for 18 seconds.
+    -- After real movement stops, follow the head axis along the wall,
+    -- then try the opposite route once. No switch around placed barrels.
+    local p=o.player_position
+    local s=r.detour
+    if not s or s.phase~=r.skirt or length(p.x-s.x,p.z-s.z)>.70 then
+        r.detour={x=p.x,z=p.z,at=now,phase=r.skirt}
+    elseif now-s.at>=1.04 and (o.move_action_enabled~=false or short(o.hunter_action_name)=="cRun") then
+        if r.skirt~="along" and side>=1.65 then
+            r.skirt,r.wall_side="along",math.min(4.2,side+.28)
+        elseif not r.switched and #r.requests==0 then
+            r.side,r.skirt,r.switched=-r.side,"out",true
+            side=-side
+        else
+            r.skirt,r.skip="clear","blocked neck detour"
+            r.stage="space"
+            return
+        end
+        r.detour={x=p.x,z=p.z,at=now,phase=r.skirt}
+    end
     local goal=r.skirt=="out" and math.min(along,-2) or 2.6
-    return walk(r,o,now,hx+r.ax*goal-r.az*r.side*5.6,hz+r.az*goal+r.ax*r.side*5.6)
+    local offset=r.skirt=="along" and r.wall_side or 5.6
+    return walk(r,o,now,hx+r.ax*goal-r.az*r.side*offset,hz+r.az*goal+r.ax*r.side*offset)
 end
 
 -- On 0c9c62 a barrel was already verified but the hunter stood 1.77 m
@@ -191,7 +253,7 @@ local function chain(r,o,now,a)
         if f>=150 then
             -- A clean whiff can leave another full cycle. Retry once from
             -- slightly nearer only with uninterrupted sleep and hit tracking.
-            if not r.retry and o.sleep_active==true and o.hit_tracking==true
+            if not r.retry and (o.sleep_active==true or nest(o)) and o.hit_tracking==true
                 and r.baseline and o.hit_count==r.baseline and o.target_hp==r.hp
                 and now-r.stable<17 and a=="cSpiritVerticalSlash2" then
                 r.retry,r.first_draw,r.spacing=true,r.draw_distance,8.35
@@ -247,7 +309,7 @@ function Wake:step(o,now,a)
     end
     if not sleeping or not uid or o.weapon_type~=0 or not o.target_anatomy then return end
     if not r then
-        r={uid=uid,at=now,next_at=now,stage="settle",requests={},confirmed=0,consumed=0}
+        r={uid=uid,at=now,next_at=now,stage="settle",requests={},confirmed=0,consumed=0,nest=nest(o) or nil}
         self.run=r
         o.wakeup=r
         return order(r,now,.09,"release")
@@ -340,9 +402,11 @@ function Wake:step(o,now,a)
     -- attack is buffered until movement has stopped and the camera is aligned.
     fit_line(r,o)
     ax,az=r.ax,r.az
+    if self.pad then Wake.pad_spacing(r,o) end
     local spacing=r.spacing or START
     local dx,dz=hx+ax*spacing,hz+az*spacing
-    if math.abs(d-spacing)>.36 or length(dx,dz)>1.55 then return walk(r,o,now,dx,dz) end
+    local short=self.pad and r.slope_height and not r.retry and .17 or .36
+    if d<spacing-short or d>spacing+.36 or length(dx,dz)>1.55 then return walk(r,o,now,dx,dz) end
     if now<(r.stop_at or 0)+.15 or not idle[a] then return wait(r) end
     -- 8c726e crossed a ramp. Head height fell to -1.26 m at 7.81 m
     -- and recovered to -.48 m a quarter second later. Assess height at
@@ -350,16 +414,25 @@ function Wake:step(o,now,a)
     if o.head_height < -1.45 or o.head_height>3.1 then
         r.steep_at=r.steep_at or now
         if now-r.steep_at<.4 then return wait(r) end
+        -- a8f64d: at the first settled stance the jaw was already
+        -- 3.6 m above us. The alternate rose to 4.5 m and cost 5 s.
+        -- Keep the barrels and let the closer draw use their opening.
+        if self.pad and o.quest_id==450 and o.target_id==23 and o.target_legendary==2
+            and o.head_height>3.45 and r.confirmed>0 then
+            r.steep_height=o.head_height
+            return finish(r,"steep approach")
+        end
         if r.alternate or not alternate_line(r,o) then return finish(r,"steep approach") end
         return wait(r)
     end
+    r.steep_at=nil
     local yaw=wrap(o.head_bearing_deg)
     if math.abs(yaw)>4 then
         return order(r,now,.15,"turn",{degrees=math.max(-72,math.min(72,yaw))})
     end
     r.started,r.draw_distance,r.draw_yaw=now,d,yaw
     r.stage="draw"
-    return order(r,now,.3,"attack",{draw_direction="forward",duration=.14})
+    return order(r,now,.3,"attack",{draw_direction="forward",draw_yaw=yaw,duration=.14})
 end
 
 return Wake

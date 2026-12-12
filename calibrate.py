@@ -12,7 +12,7 @@ import time
 import uuid
 
 from bot import DEFAULT_GAME, ROOT, read, write
-from orange_input import Executor
+from orange_input import controller_for
 
 
 def tap(executor, action, duration=0.14, **options):
@@ -109,7 +109,9 @@ class TrialSession:
 
     def press(self, action, duration=0.085, **data):
         self.event("input", action=action, duration=duration, **data)
-        if not self.ctrl.apply(dict(data, action=action, duration=duration)):
+        view=dict(self.frame)
+        view.setdefault("focus_active",(view.get("base_action") or "").endswith(".cAimIdle"))
+        if not self.ctrl.apply(dict(data, action=action, duration=duration),obs=view):
             raise RuntimeError("Input was not sent: " + action)
 
     def neutral(self):
@@ -244,8 +246,8 @@ class TrialSession:
                 renew = begin + .65
                 while time.monotonic()-begin < 3.20:
                     self.update()
-                    if not {"w","shift"}.issubset(self.ctrl.held):
-                        raise RuntimeError("W+Shift expired before renewal")
+                    if not self.ctrl.sprinting():
+                        raise RuntimeError("Sprint expired before renewal")
                     if time.monotonic() >= renew:
                         self.press("approach", 1.60, sprint=True)
                         renew = time.monotonic() + .65
@@ -512,10 +514,11 @@ def measure(game, ctrl, suite, condition, seconds, item="demon_powder", route="q
         session.measure_item, session.measure_style = item,route
     folder = ROOT / "calibration" / "runs" / (time.strftime("%Y%m%d-%H%M%S") + "-" + session.token[:6])
     folder.mkdir(parents=True)
-    metadata = {"suite":suite, "condition":condition, "timebase":"REFramework os.clock seconds"}
+    metadata = {"suite":suite, "condition":condition, "timebase":"REFramework os.clock seconds",
+                "input_backend":ctrl.backend}
     if suite == "moving-item":
         metadata["item"] = session.measure_item
-        metadata["use_path"] = "Items.quick_use" if route=="quick" else "verified_item_bar_E"
+        metadata["use_path"] = "Items.quick_use" if route=="quick" else "verified_item_bar"
     write(folder / "session.json", metadata)
     lock = (session.folder / "worker.lock").open("a+b")
     lock.seek(0)
@@ -622,10 +625,15 @@ def main():
     parser.add_argument("--turn", type=float, default=0)
     parser.add_argument("--walk", type=float, default=0)
     parser.add_argument("--game", type=Path, default=DEFAULT_GAME)
+    parser.add_argument("--input",choices=("gamepad","keyboard"),default="gamepad")
     args = parser.parse_args()
     game = args.game.resolve()
-    ctrl = Executor(game / "MonsterHunterWilds.exe")
+    ctrl = controller_for(game / "MonsterHunterWilds.exe",args.input,
+                          read_only=args.mode=="measure" and args.suite=="observe")
     try:
+        if ctrl.backend=="gamepad" and not ctrl.wait_for_game(
+                lambda: ctypes.windll.user32.GetAsyncKeyState(0x77) & 0x8000):
+            return
         if args.mode == "position":
             if args.turn:
                 tap(ctrl, "turn", degrees=args.turn)
@@ -637,12 +645,13 @@ def main():
             if args.mode in movement:
                 tap(ctrl, "strafe", direction=movement[args.mode])
             else:
-                bindings = {"map-click":"attack", "restock":"mount", "box-side":"focus"}
+                bindings = {"map-click":"confirm" if args.input=="gamepad" else "attack",
+                            "restock":"restock", "box-side":"focus"}
                 tap(ctrl, bindings.get(args.mode, args.mode.replace("-", "_")))
             return
         measure(game, ctrl, args.suite, args.condition, min(600, max(1, args.seconds)), args.item, args.route)
     finally:
-        ctrl.release()
+        ctrl.close()
 
 
 if __name__ == "__main__":

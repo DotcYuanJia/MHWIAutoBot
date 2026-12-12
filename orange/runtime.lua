@@ -6,6 +6,7 @@ local Hits = require("orange.hits")
 local Supply = require("orange.supply")
 local Loot = require("orange.loot")
 local Flash = require("orange.flash")
+local Pillar = require("orange.pillar")
 local Barrels = require("orange.barrels")
 local Wake = require("orange.wakeup")
 local OfflineNotice = require("orange.offline_notice")
@@ -108,6 +109,10 @@ local function barrel_input(now,intent)
     if not job.matched or (p.x-job.matched.x)^2+(p.z-job.matched.z)^2>.15^2 then
         job.matched={sample=observed_at,x=p.x,z=p.z}
         job.next_read=now+.09
+        if policy.config and policy.config.input_backend=="gamepad" then
+            job.next_read=now+.136
+            return state("hunt","Release item selector before barrel",{action="release"})
+        end
         return state("hunt","Verifying stationary barrel selection")
     end
     if observed_at<=job.matched.sample then return state("hunt","Waiting for a fresh placement sample") end
@@ -121,7 +126,7 @@ local function barrel_input(now,intent)
     pending_use={name=job.name,count=request.before,at=now,path="barrel_selected",primary="use_item",
         hp=obs.health,max_health=obs.max_health,mounted=false,position=p,hunter_action=obs.hunter_action_name}
     policy:item_dispatched(job.name,now)
-    local out=state("hunt","Place verified barrel with E",{action="use_selected",item=job.name})
+    local out=state("hunt","Place verified barrel with selected item",{action="use_selected",item=job.name,duration=.164})
     out.item_request={name=job.name,at=now,path="barrel_selected",accepted=true,primary="use_item",
         mode="place",target_uid=job.uid,selected_id=selected,wanted_id=wanted}
     return out
@@ -175,7 +180,7 @@ local function verify_use(now)
             primary=job.primary, start_action=job.hunter_action, end_action=obs.hunter_action_name,
             mounted=job.mounted, distance_m=distance}
         if not interrupted and obs.target_profile=="rey_dau" and policy and policy.powder_receipt then
-            policy:powder_receipt(job,left,consumed)
+            policy:powder_receipt(job,left,consumed or refreshed)
         end
         pending_use = nil
     end
@@ -202,9 +207,17 @@ local function meal_input(now)
         camp_meal = nil
         return nil
     end
+    obs.selected_item_id,obs.wanted_item_id,obs.selected_item_usable=selected,wanted,usable
     if selected ~= wanted then
         job.next_read, job.matched = now + .20, false
-        return state("travel", "Select " .. name .. " before leaving camp", {action="next_item"})
+        local reverse=policy.config and policy.config.input_backend=="gamepad" and seed
+            and policy.meal_attempted and not job.wrapped
+        if reverse and not job.first then job.first=selected;job.presses=0 end
+        if reverse then
+            job.presses=job.presses+1
+            if job.presses>6 and job.first==selected then job.wrapped=true end
+        end
+        return state("travel", "Select " .. name .. " before leaving camp", {action="next_item",reverse=reverse or nil})
     end
     if not job.matched or usable~=true then
         job.matched, job.next_read = usable==true, now + .09
@@ -575,7 +588,8 @@ function M.tick(now, enabled, cmd)
         end
         local placing=barrel_input(now,intent)
         if placing then return placing end
-        if goal.enemy_symbol == "EM0002_00_0" then
+        local rey_pad=goal.asset_id=="600100" and cmd.config and cmd.config.input_backend=="gamepad"
+        if goal.enemy_symbol == "EM0002_00_0" or rey_pad then
             -- A flash can replace an ordinary approach during sustained flight.
             -- Leave the policy's attacks, emergency responses and heals alone.
             local allowed = not pending_use and not policy.charge_until and not obs.roar_frames_left
@@ -583,9 +597,25 @@ function M.tick(now, enabled, cmd)
                 and not (obs.combat_plan and obs.combat_plan.prepare) and
                 ((intent and not intent.side_item and (intent.action == "approach" or intent.action == "turn"))
                     or (detail == "input settling" and obs.slinger_aim_active == true))
+            if rey_pad then
+                local motion=intent and not intent.side_item and
+                    (intent.action=="approach" or intent.action=="turn" or intent.action=="strafe")
+                allowed=not pending_use and not policy.charge_until and not policy.offset_cast
+                    and not obs.wakeup and not obs.roar_frames_left and not policy.sharpen_select
+                    and not policy.sharpening and not (obs.sneak_report and obs.sneak_report.handled)
+                    and (motion or not intent and (detail=="riding to target" or detail=="defending"
+                         or detail=="input settling" or obs.slinger_aim_active==true))
+            end
+            if rey_pad and detail~="defending" and (not intent or intent.action~="strafe") then
+                local hook,why=Pillar.step(policy,obs,now,allowed==true)
+                if hook then return state("hunt",why,hook) end
+            end
             local action, stage, report = flash:step(obs, now, allowed == true)
             obs.flash = report
-            if action then return state("hunt", stage, action) end
+            if rey_pad and report and report.keep_aim and allowed then
+                return state(arrived_at and "hunt" or "travel",stage)
+            end
+            if action then return state(arrived_at and "hunt" or "travel", stage, action) end
         end
         return combat_input(now, intent, detail)
     end

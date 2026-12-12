@@ -161,7 +161,7 @@ function F.step(c,o,now,h,move,part,recovery)
         and now>=(c.next_focus_strike or 0) then
         c.weak_adjust=now+.16
         return c:emit(now,.06,"turn","align exposed point during startup",
-            {degrees=math.max(-30,math.min(30,opp.bearing_deg*.82))})
+            {degrees=math.max(-30,math.min(30,opp.bearing_deg*.82)),maintain_focus=true})
     end
     if c.await_focus and now<c.await_focus and not c.melee_focus then return nil,"await focus readback" end
     local trigger=ready[h] or (h=="cVerticalSlash" and id==213 and f>=32 and f<=145)
@@ -184,19 +184,27 @@ function F.step(c,o,now,h,move,part,recovery)
         and not o.weak_damage_action and not h:find("HitWeak",1,true) then
         return nil,"leave focus recovery free for next attack"
     end
+    local option=o.strike_plan and o.strike_plan.leap
+    local fast=option and option.fit and not o.weak_damage_action and not o.ground_events and not o.beam_events
+        and part and part.level and d<=5.9 and math.abs(rel)<=43 and math.abs(yaw)<=32
+        and (o.health_ratio or 0)>=.45 and not o.rail_escape
     if (h=="cTackle" or pierce) and w and f>=w[1] and f<=w[3] and d<=7.6 and d>=1.45
+        and not (option and option.late and not exposed and not o.weak_damage_action)
+        and not (o.exchange and (o.exchange.reserve=="second_tail" or o.exchange.reserve=="opposite_hook"
+            or o.exchange.reserve=="short_rail" or o.exchange.reserve=="glide"))
         and math.abs(rel)<=62 and math.abs(yaw)<=48 and (o.stamina_ratio or 0)>.20
         and not o.storm and not (o.rey_chain and o.rey_chain.kind and not recovery)
         and (o.aim_height or 0)>=-1 and (o.aim_height or 0)<=3.5
         and c.leap_from~=c.hunter_since and (c.chain_attempts or 0)==0
         and (not pierce or not h:find("HitWeak",1,true) or d>5.2)
-        and (not recovery or recovery<135 or d>5.3)
-        and (d>=3.6 or math.abs(rel)>22 or move=="cRoar" or move=="cRoarFly" or exposed) then
+        and (fast or not recovery or recovery<135 or d>5.3)
+        and (fast or d>=3.6 or math.abs(rel)>22 or move=="cRoar" or move=="cRoarFly" or exposed) then
         if not Discharge.commit(o,now,"leap",(w[2]-f)/60) then
             return nil,"keep leap out of delayed current"
         end
         c.leap_from,c.next_chain,c.leap_request,c.leap_retry=c.hunter_since,now+.55,now,nil
         F.request(c,o,now,"leap",label)
+        if option then o.strike_plan.choice=fast and "leap_before_recovery" or "leap_into_range" end
         return c:emit(now,.28,"secondary","leaping wide slash into reach",
             {leap=true,forward=math.abs(yaw)<=24,duration=.11,pre_frame=w[1],start_frame=w[2]})
     end

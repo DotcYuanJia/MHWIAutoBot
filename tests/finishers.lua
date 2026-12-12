@@ -107,7 +107,8 @@ o.aim_candidate_uid=o.target_unique_index
 o.aim_candidates={{kind="active_head",distance=5.78,age=.04,height=1.82,bearing_deg=16.3}}
 assert(c:step(o,1).action=="focus","prepare the focus on a confirmed drawn blade")
 o.hunter_action_name,o.hunter_motion_id,o.hunter_action_frame="app.Wp00Action.cVerticalSlash",302,10
-assert(c:step(o,1.09).action=="turn")
+local align=c:step(o,1.09)
+assert(align.action=="turn" and align.maintain_focus,"preserve LT until the follow-up can start")
 o.aim_candidates[1].bearing_deg=5
 o.aim_candidates[1].distance=4.2
 o.aim_kind,o.aim_distance="active_head",4.2

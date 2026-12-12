@@ -1,3 +1,4 @@
+local Attention=require("orange.rey_target")
 -- Great Sword input policy. The caller owns quest and target identity checks.
 -- Call step with a fresh sensor sample and a monotonic timestamp in seconds.
 local Combat = {}
@@ -19,10 +20,16 @@ local Landing = require("orange.landing")
 local Discharge = require("orange.discharge")
 local Rider = require("orange.rider")
 local Pressure = require("orange.pressure")
+local Read = require("orange.rey_read")
+local Exchange = require("orange.exchange")
+local Response = require("orange.gs_response")
+local StrikePlan = require("orange.strike_plan")
 local Finishers = require("orange.finishers")
 local StormGuard = require("orange.storm_guard")
 local HitPolicy = require("orange.hit_policy")
 local Beam = require("orange.beam_geometry")
+local Duel = require("orange.duel")
+local Wing = require("orange.wing_intercept")
 
 -- Names in em0156_00_actionparam.user.3, _ActionClassList, local patch 014.
 -- These describe action states, not measured hitbox or invulnerability frames.
@@ -269,7 +276,7 @@ local function slash_input(obs, bearing, body_aligned)
         -- WEAPON_MOVE_ON consumes the camera-relative stick direction on the
         -- draw edge. Neutral LMB produced cWpOn with no cut in the hunt trace.
         local sector = math.floor((bearing + 22.5) / 45) % 8
-        return {draw_direction = draw_directions[sector + 1]}
+        return {draw_direction = draw_directions[sector + 1],draw_yaw=bearing}
     end
     return {forward = not body_aligned or math.abs(bearing) <= 15}
 end
@@ -330,6 +337,15 @@ end
 local function recovering(obs, name)
     if obs.damage_action == true then return true end
     if not name then return false end
+    -- All eight observed revivals kept the move flag set during a
+    -- fixed-length two-part animation. Permit buffering near its end.
+    if name=="cFeintDieStand" and obs.hunter_motion_bank_id==7 then
+        local k=obs.hunter_motion_id
+        if k==262 or k==263 or k==264 then return true end
+        if k==260 or k==261 or k==265 then
+            return obs.move_action_enabled~=true or (obs.hunter_action_frame or 0)<82
+        end
+    end
     -- 1d496e 213.9-217.6: the actor kept the slip recovery name long
     -- after both the movement gate opened and the damage flag cleared.
     if obs.move_action_enabled == true and obs.damage_action == false and obs.prone ~= true
@@ -338,12 +354,13 @@ local function recovering(obs, name)
         return false
     end
     return name:match("^cDamage") or name:match("^cSmash") or name:match("^cDownFace")
-        or name:match("^cDie") or name:match("^cGuardReaction") or name:match("^cSlip.*StandUp")
+        or name:match("^cDie") or name=="cFeintDieStand" and obs.move_action_enabled~=true
+        or name:match("^cGuardReaction") or name:match("^cSlip.*StandUp")
 end
 
 function Combat.new(config)
     return setmetatable({
-        opener = Sneak.new(), wake = Wake.new(config),
+        opener = Sneak.new(config), wake = Wake.new(config),
         config = config or {}, next_input = 0, next_evade = 0, next_mount = 0,
         retries = {}, last_move = nil, evaded = false, side = "left",
     }, Combat)
@@ -385,7 +402,9 @@ end
 -- fell. Avoid alternating two four-second timeouts at critical HP. This
 -- applies only to the same unchanged stack and resets on a new hunt.
 function Combat:powder_receipt(job,left,consumed)
-    if job.name~="dust_of_life" and job.name~="lifepowder" then return end
+    if job.name~="dust_of_life" and job.name~="lifepowder"
+        and not (self.config and self.config.input_backend=="gamepad"
+            and (job.name=="might_seed" or job.name=="demon_powder")) then return end
     if not number(left) or not number(job.count) then return end
     self.unverified=self.unverified or {}
     local previous=self.unverified[job.name]
@@ -427,6 +446,11 @@ function Combat:item_rejected(item, now)
 end
 
 function Combat:buff_item(obs, now, quick_only)
+    -- A failed buff request used to leave a four-second receipt open
+    -- over both flash knockdowns in a8f64d. Keep those frames for Y.
+    if self.config.input_backend=="gamepad" and obs.quest_id==450 and obs.target_id==23
+        and obs.in_combat and (obs.exchange and obs.exchange.stage=="topple"
+            or obs.weak_damage_action or obs.target_airborne or obs.sleep_active) then return end
     for _, buff in ipairs(buffs) do
         local remaining = (obs.buffs or {})[buff.group]
         if remaining == false or remaining == 0 then
@@ -522,7 +546,28 @@ local function offset_delay(obs, hunter)
 end
 
 function Combat:plan_offset(obs, now, move, nearby)
+    -- The controller plans both wings from a single activation. Never
+    -- let the older fixed-delay input bypass a rejected intercept.
+    if Wing.selected(self,obs,move) then return end
     local leaf = sweep_leaf[move]
+    if Duel.after_parry(self,obs,now,move) then return end
+    local pad=self.config.input_backend=="gamepad" and obs.target_profile=="rey_dau"
+    local delay = offset_delay(obs, self.hunter_move)
+    if pad and not delay and self.hunter_move=="cAimWalk" and obs.hunter_motion_bank_id==21
+        and obs.focus_active and obs.move_action_enabled and obs.gs_flags and not obs.gs_flags.guard_locked then
+        delay=.06
+    end
+    if pad and not nearby and self.offset_tried_at~=self.move_started and not self.offset_cast then
+        local hold,set,lead,follow=Offset.intercept(self,obs,now,move,delay)
+        if hold then
+            self.offset_tried_at=self.move_started
+            self.offset_cast={move=move,follow=follow,ack=now+delay+.38,release=now+hold,
+                finish=now+hold+1.02,set=set,uid=obs.target_unique_index,owner=obs.target_object_address}
+            Offset.begin(self,obs,now,move,hold,set,lead)
+            obs.duel={choice="intercept",set=set,hold=hold,lead=lead}
+            return self:emit(now,.08,"offset","meet advancing body with rising slash",{duration=hold})
+        end
+    end
     if nearby or self.offset_tried_at == self.move_started or self.charge_until
         or obs.weapon_type ~= 0 or obs.drawn ~= true or obs.distance > 11
         or not number(obs.health_ratio) or obs.health_ratio < 0.60
@@ -531,11 +576,31 @@ function Combat:plan_offset(obs, now, move, nearby)
         or not number(obs.aim_distance) or obs.aim_distance > 8 then return nil end
     local frame = obs.action_frame
     if not number(frame) then return nil end
-    local delay = offset_delay(obs, self.hunter_move)
     if not delay or delay > 0.53 then return nil end
+    local guarded=(self.hunter_move=="cGuardReaction_Tech" and obs.hunter_motion_id==129
+        or self.hunter_move=="cGuardReaction_TechMiddle" and obs.hunter_motion_id==131
+        or (self.hunter_move=="cAttackToWalk" or self.hunter_move=="cAttackToWalkLater")
+            and obs.hunter_motion_id==346 and self.post_tech and now-self.post_tech<1.6)
+        and obs.hunter_motion_bank_id==20
+    -- e67c96 L4003/L7955. Even after the first recovery step, 346
+    -- still chose parry-charge 338 (f72), not the f30 release on 474.
+    if guarded and (not leaf or self.hunter_move~="cGuardReaction_Tech") then
+        obs.offset_declined={source=obs.hunter_motion_id,charge=338,earliest=delay*60+96}
+        return
+    end
     if not leaf then
         local hold,set,lead=Offset.short_tell(obs,move,delay)
         if not hold then return end
+        if set==6 and self.hunter_move=="cVerticalSlash" and obs.hunter_motion_bank_id==20
+            and obs.hunter_motion_id==213 and (obs.hunter_action_frame or 0)>=39 and obs.exchange
+            and obs.distance<=5 and math.abs(obs.facing_bearing_deg)<=42 then
+            -- Actual 476 frames 20.7 and 21.3 just before two hook
+            -- contacts. Start the arc 4f sooner, preserving the f30
+            -- release plus input allowance on the preceding 474.
+            local old=hold
+            hold=math.min(old,math.max(delay+.57,old-4/60))
+            obs.exchange.arc_lead=(old-hold)*60
+        end
         self.offset_tried_at=self.move_started
         self.offset_cast={move=move,ack=now+delay+.38,release=now+hold,finish=now+hold+1.02,set=set}
         Offset.begin(self,obs,now,move,hold,set,lead)
@@ -561,7 +626,7 @@ function Combat:plan_offset(obs, now, move, nearby)
     end
     if contact < remaining + 60 or contact > remaining + 115 then return nil end
     self.offset_tried_at = self.move_started
-    local hold = 0.90 + delay
+    local hold = pad and Offset.sweep_hold(obs,move,delay,remaining) or 0.90 + delay
     self.offset_cast = {move=move, ack=now+delay+0.38, release=now+hold, finish=now+hold+1.02,set=2}
     Offset.begin(self,obs,now,move,hold,2,remaining+85)
     return self:emit(now, 0.09, "offset", "offset approaching double wing sweep", {duration=hold})
@@ -581,6 +646,12 @@ local shoulder_starts = {
     [335]={"cCharge",45,62,76},
 }
 local function shoulder_delay(obs,hunter)
+    if hunter=="cStrongCharge" and obs.hunter_motion_bank_id==20
+        and (obs.hunter_motion_id==524 or obs.hunter_motion_id==525) then
+        local delay,kind=GSPlan.shoulder(obs,hunter)
+        if kind=="charge" then return delay end
+        return
+    end
     if not charging[hunter] then return end
     if obs.gs_flags and obs.gs_tracks and obs.gs_tracks.slot==0 and obs.quest_id==450
         and obs.target_profile=="rey_dau" and obs.target_legendary==2 then
@@ -651,7 +722,23 @@ function Combat:protect_combo(o,now,left,set,source,move)
         if self.charge_until then return nil,"keep charge until shoulder" end
         return
     end
-    if route=="roll" then return end -- the existing volume/beam solver chooses the direction
+    if route=="roll" then
+        -- Do not throw away the only usable pre-roll on a strong cut.
+        -- On 0f370c L6337 the solver chose roll at 20/237 f60.75 but
+        -- fell through to a strafe. The next sample already had 4f left.
+        if source=="body" and o.exchange and h=="cStrongVerticalSlash" and o.hunter_motion_id==237
+            and (set==6 or set==3 or set==1 or set==12) and (o.hunter_action_frame or 0)>=60
+            and (o.hunter_action_frame or 99)<70 and left>=start-1 and left<=start+7
+            and now>=self.next_evade and not (o.ground_escape or o.storm or o.beam_risk)
+            and not (self.guard_until and now<self.guard_until) then
+            local q=o.hit_forecast
+            local dir=q and q.roll and q.roll.sector and draw_directions[q.roll.sector+1] or self.side
+            self.evaded,self.next_evade,self.charge_until=true,now+.54,nil
+            o.combo_defense={route="roll",from=h,lead=left,start=start,request=set,source=source}
+            return self:emit(now,.126,"dodge","buffer roll on last strong cancel",{direction=dir,duration=.14})
+        end
+        return
+    end
     if route=="step" and (old or o.ground_escape or source=="field") then return end
     if self.guard_until and now<self.guard_until and not (h=="cGuardEnd" or h=="cGuardReaction_Tech") then return end
     if self.expected_defense and now-self.expected_defense.at<.14 then return end
@@ -879,6 +966,16 @@ function Combat:defend(obs, now, move, category)
     local nearby_shape, body_eta = self:body_threat(obs, now)
     local hit=HitPolicy.read(obs,now)
     local ground=Discharge.route(self,obs,now)
+    -- dc59b0 L12647: 50/166 was 85 frames past its only shot.
+    -- Still classing it as active suppressed the visible delayed field
+    -- and allowed a running draw straight into a measured blast.
+    if timed_shot and not fireball and not close_beam and not (timeline and timeline.phase)
+        and shot.release and obs.action_frame>shot.release+31 and obs.target_legendary==2
+        and obs.quest_id==450 and obs.target_profile=="rey_dau" and (ground or obs.storm)
+        and not (obs.beam_risk and (obs.beam_risk.gap or 0)<3) then
+        timed_shot=false
+        if obs.exchange then obs.exchange.expired_beam=true end
+    end
     if hit and hit.entry and not close_beam and not timed_shot and not fireball and not ground
         and (hit.source=="active" or hit.tracks==hit.total) and not (obs.storm and obs.storm.lead<hit.entry) then
         local action,note=self:protect_combo(obs,now,hit.entry*60,hit.danger_set,"body",move)
@@ -886,7 +983,7 @@ function Combat:defend(obs, now, move, category)
     elseif not hit and not nearby_shape and not timed_shot and not close_beam and not fireball
         and not ground and not spark and obs.distance<=10 and not obs.storm and obs.gs_flags then
         local left,_,set=GSDefense.contact(obs,move)
-        if left and left>=4 and left<=34 and (obs.hostile_target_is_player==true or obs.distance<=6.5) then
+        if left and left>=4 and left<=34 and (Attention.player(obs)==true or obs.distance<=6.5) then
             local action,note=self:protect_combo(obs,now,left,set,"body",move)
             if note then return action,note end
         end
@@ -899,8 +996,19 @@ function Combat:defend(obs, now, move, category)
         or (timed_shot and obs.action_frame>=shot.window[1]-13 and obs.action_frame<=shot.window[2]+7)
         or (close_beam and obs.motion_bank_id==2 and (obs.motion_id or 0)>=365)
         or king=="wing_entry" or king=="thrust"
+    if not blocking and not close_beam and not timed_shot then
+        local strike,note=StrikePlan.riposte(self,obs,now,self.hunter_move,move,nearby_shape,body_eta,ground,spark)
+        if note then return strike,note end
+        strike,note=Duel.riposte(self,obs,now,self.hunter_move,move,nearby_shape,body_eta,ground,spark)
+        if note then return strike,note end
+    end
     local shield,shield_note=StormGuard.guard(self,obs,now,self.hunter_move,guard_delay(obs,self.hunter_move),blocking)
     if shield_note then return shield,shield_note end
+    if not (blocking or ground or spark or nearby_shape or close_beam or timed_shot or fireball) then
+        local counter,why,press=Duel.reclaim(self,obs,now,move,self.hunter_move)
+        if why then return counter,why end
+        if press then return end
+    end
     if ground and not nearby_shape and not timed_shot and not close_beam
         and not (body_eta and body_eta<=.35) and not (king=="wing_entry" or king=="thrust")
         and not charging[self.hunter_move] and not self.offset_cast then
@@ -908,6 +1016,18 @@ function Combat:defend(obs, now, move, category)
         if self.ground_guard and now<self.ground_guard and
             (obs.guard_active or now-self.ground_input<.20 or (self.hunter_move or ""):match("^cGuard")) then
             return nil,"cover residual discharge"
+        end
+        -- 998c5a L394: straight-line drift intersects the pulse, but
+        -- the new diagonal retains .716 m lower-bound clearance. Replace
+        -- the still-held movement immediately, without spending the roll.
+        if ground.onward and ground.clear and ground.lower>.28 and ground.margin>.4
+            and obs.move_action_enabled and obs.drawn==false and not obs.storm
+            and (self.hunter_move=="cDash" or self.hunter_move=="cRun")
+            and (obs.stamina_ratio or 0)>.26 then
+            if self.drift_step and now-self.drift_step<.064 then return nil,"hold clear running line" end
+            self.drift_step=now
+            return self:emit(now,.079,"strafe","redirect run around active discharge",
+                {direction=dir,sprint=true,duration=.165})
         end
         local delay=obs.drawn and guard_delay(obs,self.hunter_move)
         if delay and ground.lead>=delay+.01 and ground.lead<=delay+.20 and ground.margin<0
@@ -929,12 +1049,17 @@ function Combat:defend(obs, now, move, category)
         end
         return nil,"avoid observed ground current"
     end
+    if spark and not (ground or nearby_shape or body_eta) and Wing.clear_trail(self,obs,now,move) then
+        self.spark,spark,obs.rey_spark_frame,obs.rey_spark_second=nil,nil,nil,nil
+    end
     if spark and Pressure.route(self,obs,now,move,category,timed_shot,close_beam,nearby_shape,
         body_eta,ground,spark)=="press" then
         self.spark,spark=nil,nil
     end
     if spark and not nearby_shape and not timed_shot and not close_beam and
         (sweep_leaf[move] or not reach) and number(obs.bearing_deg) then
+        local edge,note=Duel.sweep_edge(self,obs,now,move,spark)
+        if note then return edge,note end
         -- Do not reverse into the old trail solely because the second
         -- wing animation began (0c9c62, 106.84 -> 106.98).
         local angle=obs.bearing_deg+(self.spark.side=="left" and -1 or 1)*100
@@ -953,6 +1078,11 @@ function Combat:defend(obs, now, move, category)
             return self:emit(now,.12,"strafe","clear delayed double sweep",{direction=dir,duration=.22})
         end
         return nil,"clearing delayed double sweep"
+    end
+    if not ground and not spark and not nearby_shape and not timed_shot and not close_beam
+        and not (hit and hit.entry and hit.entry<=.25) then
+        local input,note=Exchange.bridge(self,obs,now,move)
+        if note then return input,note end
     end
     local prep = self.tackle_setup
     if prep then
@@ -977,12 +1107,21 @@ function Combat:defend(obs, now, move, category)
     local cast = self.offset_cast
     if cast then
         local hunter = self.hunter_move
+        if cast.wing and not (ground or spark or timed_shot or close_beam) then
+            local key,note=Wing.tighten(self,obs,now,hunter,move,cast)
+            if key then return key,note end
+        end
+        if not nearby_shape and not (ground or spark or timed_shot or close_beam) then
+            local input,why=Offset.release_bite(self,obs,now,hunter,move,cast)
+            if input then return input,why end
+        end
         local winding = hunter == "cIdleToParryCharge" or hunter == "cParryCharge"
         local striking = hunter == "cParrySlash" or hunter == "cParrySlashForward"
         local blade_ready = striking and obs.hunter_motion_id == 476 and number(obs.hunter_action_frame)
             and obs.hunter_action_frame >= 24 and obs.hunter_action_frame < 57
         local fits=false
-        if hit and hit.entry and hit.danger_set==cast.set and (cast.set==6 or cast.set==2 or cast.set==12) then
+        if hit and hit.entry and hit.danger_set==cast.set and (cast.set==6 or cast.set==2 or cast.set==12
+            or cast.uid==obs.target_unique_index and (cast.set==0 or cast.set==7 or cast.set==8 or cast.set==1 or cast.set==3)) then
             local to_blade=winding and math.max(0,cast.release-now)+.40 or
                 striking and number(obs.hunter_action_frame) and math.max(0,24-obs.hunter_action_frame)/60
             if winding and obs.hunter_motion_id==338 and number(obs.hunter_action_frame) then
@@ -990,7 +1129,7 @@ function Combat:defend(obs, now, move, category)
             end
             fits=to_blade and hit.entry+.045>=to_blade and hit.entry<=to_blade+.40
         end
-        if move == cast.move and now < cast.finish and (not nearby_shape or fits or (obs.body_attack_set == cast.set and blade_ready))
+        if Offset.same_cast(obs,move,cast) and now < cast.finish and (not nearby_shape or fits or (obs.body_attack_set == cast.set and blade_ready))
             and (winding or striking
             or (now < cast.ack and not nearby_shape)) then
             return nil, now < cast.release and "holding offset input" or "offset swing in progress"
@@ -1009,11 +1148,18 @@ function Combat:defend(obs, now, move, category)
         local step,why=distant_volley(self,obs,now,move)
         if why then return step,why end
     end
+    if not (nearby_shape or body_eta or ground or spark or timed_shot or close_beam or fireball)
+        and Wing.owns(self,obs,move) then
+        local step,why=Wing.return_stance(self,obs,now,move,self.hunter_move)
+        if why then return step,why end
+        local key,note=Wing.route(self,obs,now,move,self.hunter_move,offset_delay(obs,self.hunter_move))
+        if note then return key,note end
+    end
     if not reach or obs.distance > reach or obs.mounted == true then return nil end
-    if not fireball and not nearby_shape and not timed_shot and not close_beam and not king
+    if not obs.exchange and not fireball and not nearby_shape and not timed_shot and not close_beam and not king
         and category ~= "area" and obs.targeting_player == false then return nil end
     -- A narrowly aimed shot at the Palico can be punished from the far flank.
-    if not fireball and not (timeline and timeline.phase) and (category == "beam" or category == "aim") and obs.hostile_target_is_player == false
+    if not fireball and not (timeline and timeline.phase) and (category == "beam" or category == "aim") and Attention.player(obs) == false
         and number(obs.head_facing_player_deg) and obs.head_facing_player_deg >= 65
         and number(obs.head_axis_offset) and obs.head_axis_offset > 7 then return nil end
     local direction = category == "area" and "back" or self.side
@@ -1056,17 +1202,48 @@ function Combat:defend(obs, now, move, category)
     if timed_shot and not fireball and not close_beam and not nearby_shape then
         local sector=Beam.route(obs,now,move,shot.release or timeline and timeline.release)
         if sector then direction=draw_directions[sector+1] end
-        local hold=Beam.hold(obs,now,guard_delay(obs,self.hunter_move))
-        if self.beam_guard and self.beam_guard.move==self.move_started and now<self.beam_guard.until_at
-            and (obs.guard_active or now-self.beam_guard.sent<.16) then
+        if not ground and not spark and not body_eta and Duel.free_lane(self,obs,now,move) then return end
+        local advance,why=Exchange.rail(self,obs,now,move,nearby_shape or body_eta and body_eta<=.42,ground,spark)
+        if why then return advance,why end
+        local startup=guard_delay(obs,self.hunter_move)
+        local hold=Beam.hold(obs,now,startup)
+        if not hold and not self.evaded and now>=self.next_evade then
+            hold=Duel.rail_guard(self,obs,now,self.hunter_move,move,guard_delay(obs,self.hunter_move))
+        end
+        local prior=self.beam_guard
+        local queued=prior and prior.ready_by and now<=prior.ready_by and now>=prior.sent
+            and prior.uid==obs.target_unique_index and prior.owner==obs.target_object_address
+            and prior.beam==obs.motion_id and (prior.from==self.hunter_move
+                or self.hunter_move=="cAttackToWalk" or self.hunter_move=="cAttackToWalkLater")
+            and not (obs.prone or obs.damage_action or obs.ground_escape or obs.storm)
+        if prior and prior.move==self.move_started and now<prior.until_at
+            and (obs.guard_active or now-prior.sent<.16 or queued) then
+            if queued and not obs.guard_active then obs.queued_guard=prior.ready_by-now end
             return nil,"guard through measured railgun volume"
         elseif hold and not self.evaded and now>=self.next_evade and not self.charge_until
             and input_ready(obs,self.hunter_move,"guard") then
             self.beam_guard={move=self.move_started,until_at=now+hold,sent=now}
+            -- a7c512 L1164.915s: a sidestep released RT at f74.9
+            -- although the active vertical's guard switch is f80.
+            -- Keep the physical hold to the measured switch + 90ms.
+            if self.config.input_backend=="gamepad" and obs.target_id==23 and startup and startup>.08
+                and obs.hunter_motion_bank_id==20 and obs.gs_flags and not obs.gs_sensor_error
+                and (self.hunter_move=="cVerticalSlash" and obs.hunter_motion_id==213
+                    or self.hunter_move=="cStrongVerticalSlash" and obs.hunter_motion_id==237) then
+                local job=self.beam_guard
+                job.ready_by=now+math.min(.53,startup+.09)
+                job.from,job.uid,job.owner,job.beam=self.hunter_move,obs.target_unique_index,obs.target_object_address,obs.motion_id
+            end
             self.guard_until,self.next_evade,self.evaded=now+hold,now+.26,true
             obs.beam_risk.response="hold"
             return self:emit(now,.09,"guard","brace for measured railgun volume",{duration=hold+.04})
         end
+    end
+    if not close_beam and not fireball and not ground and not spark and not self.evaded then
+        local brace,note=Duel.draw_guard(self,obs,now,self.hunter_move,move,not timed_shot and hit or nil)
+        if note then return brace,note end
+        local draw,detail=Response.running_guard(self,obs,now,self.hunter_move,move,not timed_shot and hit or nil)
+        if detail then return draw,detail end
     end
     local route=HitPolicy.choose(obs,hit,self.hunter_move,guard_delay(obs,self.hunter_move),
         close_beam or timed_shot or fireball or spark or ground or self.tackle_setup or self.offset_cast
@@ -1101,6 +1278,7 @@ function Combat:defend(obs, now, move, category)
             return nil,"hold through short railgun impact"
         end
         local mode,hold=Rey.burst_response(obs,move,self.hunter_move,guard_delay(obs,self.hunter_move))
+        if not mode then mode,hold=Duel.burst(self,obs,now,self.hunter_move,move,guard_delay(obs,self.hunter_move)) end
         if mode=="hold" and now>=(self.burst_guard or 0) and input_ready(obs,self.hunter_move,"guard") then
             self.guard_until,self.burst_guard,self.burst_sent=now+hold,now+hold,now
             self.charge_until=nil
@@ -1126,10 +1304,15 @@ function Combat:defend(obs, now, move, category)
     local space=Pressure.route(self,obs,now,move,category,timed_shot,close_beam,nearby_shape,
         body_eta,ground,spark)
     if space=="press" then return end
+    if Exchange.press(self,obs,now,move,timed_shot,close_beam,nearby_shape,body_eta,ground,spark) then return end
     local combo,note=self:combo_defense(obs,now,move,body_eta)
     if note then return combo,note end
     local offset, offset_reason = self:plan_offset(obs, now, move, nearby_shape)
     if offset then return offset, offset_reason end
+    if not timed_shot and not close_beam and not ground and not spark then
+        local block,why=Duel.frontal(self,obs,now,self.hunter_move,move,hit,guard_delay(obs,self.hunter_move))
+        if why then return block,why end
+    end
     local hunter = self.hunter_move
     if close_beam and self.early_roll and self.early_roll.started==self.move_started then
         local elapsed=now-self.early_roll.at
@@ -1194,7 +1377,7 @@ function Combat:defend(obs, now, move, category)
             -- had already ended. Doing nothing released the blade at
             -- 609.45, leaving no shoulder window at hook contact.
             if not self.charge_until and obs.target_profile=="rey_dau" and obs.target_found
-                and obs.target_unique_index and obs.hostile_target_is_player==true and not nearby_shape
+                and obs.target_unique_index and Attention.player(obs)==true and not nearby_shape
                 and obs.motion_bank_id==50 and lead and lead[obs.motion_id]
                 and self.tackle_tried_at~=self.move_started and (obs.action_frame or 99)<=37
                 and obs.max_charge~=true and (obs.charge_level or 0)<3
@@ -1285,8 +1468,21 @@ function Combat:defend(obs, now, move, category)
     end
     if king then
         window={first,last}
+        if king=="tail_arc_return" and self.return_arc~=self.move_started then
+            self.return_arc,self.evaded=self.move_started,false
+        end
         if king=="tail_spark" and self.tail_spark~=self.move_started then
             self.tail_spark,self.evaded=self.move_started,false
+        end
+    end
+    local approach_slam=self.slam_wait
+    if approach_slam then
+        if move~="cBladeSlam" or approach_slam.uid~=obs.target_unique_index
+            or approach_slam.owner~=obs.target_object_address or now<approach_slam.at or now-approach_slam.at>.23
+            or (obs.motion_bank_id==2 and approach_slam.id~=id) then
+            self.slam_wait=nil
+        elseif obs.motion_bank_id==2 and frame and frame<=14 then
+            window={0,14}
         end
     end
     if timed_shot and not fireball and shot.release and obs.target_profile=="rey_dau"
@@ -1298,8 +1494,11 @@ function Combat:defend(obs, now, move, category)
         local startup=w and number(obs.hunter_action_frame) and
             math.max(0,w[2]-obs.hunter_action_frame) or (obs.move_action_enabled and 0 or 10)
         local target=math.max(shot.window[1],shot.release-4-math.ceil(startup))
+        local distant,geometry=Exchange.distant(obs,move)
+        if distant and startup==0 then target=math.max(target,distant) end
         window={target,shot.window[2]}
-        obs.rail_timing={release=shot.release,roll_at=target,buffer=startup}
+        obs.rail_timing={release=shot.release,roll_at=target,buffer=startup,
+            geometry=startup==0 and geometry or nil}
     end
     local body_observed = obs.body_attack_diag and obs.body_attack_diag.state
     local before_set_zero = obs.motion_bank_id == 2 and id == 167 and number(frame) and frame < 20
@@ -1323,7 +1522,9 @@ function Combat:defend(obs, now, move, category)
     elseif window and number(obs.action_frame) then
         if obs.action_frame > window[2] + 8 then return nil end
         timely = obs.action_frame >= window[1] and obs.action_frame <= window[2]
-    elseif now - self.move_started > defense_span[category] then
+    elseif not defense_span[category] or now-self.move_started>defense_span[category] then
+        -- The wing range override may outlive the attack classification
+        -- in recovery (0f370c, 2/99 f125). Physical threats win above.
         return nil
     end
     local cancel_charge=self.charge_until and charging[hunter]
@@ -1363,6 +1564,25 @@ function Combat:defend(obs, now, move, category)
             end
             return nil, "waiting for defensive cancel window"
         end
+        if not guard and not cancel_charge and not close_beam and not timed_shot and not spark and not ground
+            and Exchange.wait_roll(self,obs,now,hunter,move,hit) then
+            return nil,"time roll for measured body entry"
+        end
+        if not guard and move=="cBladeSlam" and not cancel_charge and not ground and not spark then
+            local mode,index=Response.slam(self,obs,now,hunter,move,hit)
+            if mode=="wait" then return nil,"reserve free roll for crossing wing" end
+            if mode=="sector" then direction=draw_directions[index+1] end
+            self.slam_wait=nil
+        end
+        if not guard and not cancel_charge and not close_beam and not timed_shot and not spark and not ground
+            and not nearby_shape and not (body_eta and body_eta<=.42) then
+            local side=Discharge.alternative(self,obs,now,direction,move)
+            if side then
+                self.next_evade=now+.083
+                return self:emit(now,.082,"strafe","step clear of delayed current",
+                    {direction=draw_directions[side+1],duration=.18,sprint=not obs.drawn and (obs.stamina_ratio or 0)>=.24})
+            end
+        end
         self.evaded = true
         if fire_key and (not self.rath_defense or self.rath_defense.key ~= fire_key) then
             self.rath_defense = {key=fire_key,at=now}
@@ -1383,11 +1603,32 @@ function Combat:defend(obs, now, move, category)
             {direction = direction,dive=dive or nil})
     end
     if now >= self.next_input then
+        if not nearby_shape and not ground and not spark and not close_beam then
+            if not timely then
+                local face,note=Exchange.face(self,obs,now,move)
+                if note then return face,note end
+            end
+            local step,note=Exchange.reserve(self,obs,now)
+            if note then return step,note end
+            if not timely and (not body_eta or body_eta>.48) then
+                step,note=Duel.advance(self,obs,now,move,nearby_shape,body_eta,ground,spark,timely)
+                if note then return step,note end
+                step,note=Exchange.close_early(self,obs,now,move)
+                if note then return step,note end
+            end
+        end
         local advance = not king and not fireball and not timed_shot and not glide_contact and category ~= "area" and obs.distance > 10 and number(obs.bearing_deg)
             and math.abs(obs.bearing_deg) <= 48
         local stamina_ok = not number(obs.stamina_ratio) or obs.stamina_ratio >= 0.22
         local escape_sprint = not nearby_shape and not timely and
             (king=="rail_aim" or move == "cRailgunShortRange" or timed_shot and obs.action_frame < shot.window[1] - 48)
+        if escape_sprint and obs.exchange and obs.drawn and obs.distance<=29 and move=="cToRailgunAttack"
+            and obs.motion_bank_id==50 and id>=163 and id<=166 and frame<=111 then
+            -- At f29 and f4, Shift took the guard out of both deep
+            -- overlaps at 402s and 878s. Stay mobile with R available.
+            escape_sprint=false
+            obs.exchange.reserve="ground_beam_guard"
+        end
         -- A shift input between the two shots of 2/358 locked the hunter in
         -- cWpMoveOff through the second roll. Allow a sidestep with sword out.
         if fireball and fire_release[id] and fire_release[id][2] then escape_sprint = false end
@@ -1459,7 +1700,7 @@ function Combat:cross_mounted(obs,now,crossing)
     end
     local direction=draw_directions[math.floor((yaw+22.5)/45)%8+1]
     obs.ride_crossing=crossing
-    return self:emit(now,.14,"strafe","cross attack while mounted",{direction=direction,sprint=true,duration=.26})
+    return self:emit(now,.14,"strafe","cross attack while mounted",{direction=direction,move_yaw=yaw,sprint=true,duration=.26})
 end
 
 function Combat:steer_mount(obs,now,move,category,hunter,crossing,recovery)
@@ -1524,7 +1765,7 @@ function Combat:rescue_knockdown(obs, now, hunter_move)
             self.rescue,self.rescue_attempted=nil,nil
             local dir=draw_directions[math.floor((obs.bearing_deg+22.5)/45)%8+1]
             return self:emit(now,.21,"strafe","turn rescued rider back toward target",
-                {direction=dir,sprint=true,duration=.34})
+                {direction=dir,move_yaw=obs.bearing_deg,sprint=true,duration=.34})
         end
         if obs.distance < 18 then
             if not number(obs.bearing_deg) then return nil, "waiting for safe rescue direction" end
@@ -1554,6 +1795,19 @@ function Combat:rescue_knockdown(obs, now, hunter_move)
         and obs.porter_call_enabled == true and obs.health_ratio > 0 and obs.health_ratio < 0.43
         and recovering(obs, hunter_move) and not hunter_move:find("StandUp", 1, true)
         and not self.rescue_attempted and not self.rescue then
+        -- a3ac1e L920, the rescue started 1.47s after the call. At the
+        -- end of the pass, the next beam fired during the pickup. Allow
+        -- normal recovery and a timed defense when not critically hurt.
+        local m=enemy_move(obs)
+        if obs.quest_id==450 and obs.target_id==23 and obs.target_legendary==2 and obs.health_ratio>=.30
+            and obs.distance>=12 and obs.distance<=30 and obs.drawn and obs.rey_forecast
+            and obs.rey_forecast.family=="pass_end" and m=="cToBladeGlideFromGroundToGroundAttack"
+            and obs.motion_bank_id==2 and (obs.motion_id==153 or obs.motion_id==154)
+            and obs.action_frame>=12 and not obs.storm and not obs.ground_events
+            and (obs.body_attack_shapes or 0)==0 then
+            obs.rescue_deferred="landing_to_shot"
+            return nil,"avoid pickup during a second pass or shot"
+        end
         self.rescue_attempted, self.rescue = true, {requested = now}
         self.charge_until = nil
         return self:emit(now, 0.20, "rescue_mount", "call Seikret for downed hunter")
@@ -1731,15 +1985,27 @@ function Combat:cancel_swing(obs, now, hunter)
     local missed = slash_chain[hunter] and not self.stroke_hit and number(obs.hit_count)
         and now - self.hunter_since >= .25 and far
     if not finisher and not missed then return end
+    if Exchange.save_cancel(obs,self.last_move,hunter) then
+        return nil,"keep roll for the returning wing"
+    end
     -- A 248 finisher hit at 100-111 and ran until 361. Buffer a roll at
     -- 150 for the 167 cancel. Whiffs must also clear their actual hit phase.
     local angle = obs.aim_bearing_deg or obs.bearing_deg
     if not number(angle) then return end
+    if finisher then
+        local yaw,look=Duel.reset_line(self,obs)
+        if yaw then
+            self.recovery_sent=true
+            return self:emit(now,.14,"dodge","roll toward grounded head after true slash",
+                {direction=draw_directions[math.floor((yaw+22.5)/45)%8+1],move_yaw=yaw,
+                    steer_degrees=math.min(17,math.max(-17,look*.5)),duration=.14})
+        end
+    end
     if reach >= 11 and math.abs(angle) <= 40 and not self.melee_focus
         and obs.move_action_enabled == true and obs.hunter_action_frame >= gs_window(obs,hunter,"dodge")[2] then
         self.sprint_chase, self.recovery_sent = true, true
         return self:emit(now, .16, "approach", "sheathe and chase after swing",
-            {sprint=true, duration=.36, steer_degrees=angle*.5})
+            {sprint=true, duration=.36, steer_degrees=angle*.5,move_yaw=angle})
     end
     local offset = reach < 3.5 and (self.side == "left" and -90 or 90) or 0
     if obs.health_ratio and obs.health_ratio < .35 then offset = 135 end
@@ -1786,11 +2052,12 @@ function Combat:prepare_move(obs, now, preparation, plan)
     local direction = draw_directions[math.floor((angle+22.5)/45)%8+1]
     local run = stamina and (obs.drawn == false or (plan.motion==306 and eta and eta >= 115))
     return self:emit(now,.12,"strafe",preparation=="cross" and "cross predicted fire lane" or "sidestep predicted chain",
-        {direction=direction,sprint=run,duration=.24})
+        {direction=direction,move_yaw=angle,sprint=run,duration=.24})
 end
 
 local function decide(self,obs,now)
     if type(obs) ~= "table" or not number(now) then return nil, "invalid sample" end
+    obs.strike_plan=nil
     local unavailable = (number(obs.health_ratio) and obs.health_ratio <= 0) or
         (not number(obs.distance) or obs.distance < 0)
     if unavailable then
@@ -1803,7 +2070,9 @@ local function decide(self,obs,now)
         return nil, "waiting for hunter and target"
     end
     local move, category = enemy_move(obs)
+    Attention.observe(obs,now)
     Pressure.observe(self,obs,now,move)
+    Read.observe(self,obs,now,move)
     local plan = Plan.read(obs, now)
     local timeline=Timeline.read(self,obs,now,move,plan)
     obs.combat_plan = plan
@@ -1821,13 +2090,16 @@ local function decide(self,obs,now)
     self.melee_focus = obs.drawn == true and (obs.focus_active == true or hunter_move == "cAimIdle"
         or (obs.aim_active == true and obs.aim_type == 3))
     if hunter_move ~= self.hunter_move then
+        if self.hunter_move=="cGuardReaction_Tech" or self.hunter_move=="cGuardReaction_TechMiddle" then
+            self.post_tech=now
+        elseif hunter_move~="cAttackToWalk" and hunter_move~="cAttackToWalkLater" then self.post_tech=nil end
         if (hunter_move=="cAttackToWalk" or hunter_move=="cAttackToWalkLater")
             and self.hunter_move=="cStrongVerticalSlash" then
             self.strong_recovery=now
         elseif hunter_move~="cAttackToWalk" and hunter_move~="cAttackToWalkLater" then
             self.strong_recovery=nil
         end
-        self.hunter_move, self.hunter_since = hunter_move, now
+        self.before_hunter,self.hunter_move,self.hunter_since=self.hunter_move,hunter_move,now
         self.chain_attempts, self.next_chain = 0, now
         self.recovery_sent, self.stroke_hit, self.stroke_count = nil, false, obs.hit_count
     end
@@ -1842,9 +2114,27 @@ local function decide(self,obs,now)
         self.guard_until,self.cover_retry=now+cover,now+.23
         self.charge_until=nil
         if source=="rail" then self.burst_guard,self.burst_sent=now+cover,now end
+        if source=="pulse" and obs.storm and obs.storm.source=="point" and obs.storm.last then
+            self.block_carry={uid=obs.target_unique_index,owner=obs.target_object_address,source=source,at=now,last=now,
+                impact=now+obs.storm.lead,expires=math.min(now+cover,obs.storm.last+.16)}
+        elseif source=="body" then
+            self.block_carry={uid=obs.target_unique_index,owner=obs.target_object_address,source=source,at=now,last=now,
+                impact=now+obs.hit_forecast.entry,expires=now+cover}
+        end
         obs.gs_route="continue_guard_"..source
         return self:emit(now,.12,"guard","carry guard through a second contact",
             {duration=cover+.055,continue_guard=true})
+    end
+    local refill=GSPlan.renew(self,obs,hunter_move,now)
+    if refill then
+        return self:emit(now,.08,"guard","extend guard to updated body contact",
+            {duration=refill+.065,continue_guard=true})
+    end
+    if GSPlan.covering(self,obs,hunter_move,now) then return nil,"hold guard across overlapping discharge" end
+    local rising,rise_note=Response.rise(self,obs,now,hunter_move,move)
+    if rise_note then
+        if rising then GSDefense.expect(self,obs,now,rising) end
+        return rising,rise_note
     end
     if recovering(obs, hunter_move) then
         if self.charge_until then
@@ -1854,14 +2144,20 @@ local function decide(self,obs,now)
         return nil, "hunter recovering from hit"
     end
     local frame = obs.action_frame
-    local recovery_frames=Rey.recovery(obs,move)
+    local down_left=Exchange.topple(self,obs,now,move)
+    local recovery_frames=down_left or Rey.recovery(obs,move)
     obs.rey_recovery_frames=recovery_frames
-    local primary,alternative,choice=Candidates.compare(obs,hunter_move,recovery_frames,self.stroke_hit)
+    Exchange.observe(self,obs,now,move,hunter_move,recovery_frames)
+    local reach_budget=Exchange.draw_budget(obs,recovery_frames)
+    local primary,alternative,choice=Candidates.compare(obs,hunter_move,reach_budget,self.stroke_hit)
     local active=self.config.parts~="shadow" and obs.target_profile=="rey_dau"
     local strike=active and alternative or primary
     if choice then
         choice.applied=active and choice.changed
         obs.aim_decision=choice
+        if active then
+            strike=StrikePlan.select(self,obs,now,hunter_move,primary,strike,choice,reach_budget,self.stroke_hit)
+        end
     end
     if recovery_opening(move, obs.motion_id, frame, obs.motion_bank_id) or (obs.in_combat == false
         and (move == "cSunbathing" or move == "cToSunbathingEnd")) then category = "opening" end
@@ -1907,7 +2203,9 @@ local function decide(self,obs,now)
         self.evaded = false
     end
     self.frame, self.enemy_motion = frame, obs.motion_id
-    if recovery_frames and recovery_frames>0 then
+    if down_left then
+        category=Exchange.charge(self,obs,hunter_move,down_left) and "opening" or nil
+    elseif recovery_frames and recovery_frames>0 then
         -- Advance the chain with quick cuts. Only commit to charged
         -- finishers if the observed clip can actually cover the windup.
         if self.charge_until or (hunter_move=="cStrongVerticalSlash" and recovery_frames>=230)
@@ -1926,6 +2224,8 @@ local function decide(self,obs,now)
     end
     local reaction, cue = self:answer_roar(obs,now,move)
     if cue then GSDefense.expect(self,obs,now,reaction); return reaction, cue end
+    local slope,slope_note=Response.slope(self,obs,now,hunter_move,category)
+    if slope_note then return slope,slope_note end
     -- Threat transitions can interrupt movement and item recovery delays.
     local defense, reason = self:defend(obs, now, move, category)
     if reason then
@@ -1934,6 +2234,10 @@ local function decide(self,obs,now)
             Timeline.respond(self,obs,"requested")
         end
         return defense,reason
+    end
+    if obs.exchange and obs.exchange.stage=="roar" then
+        local reply,note=Duel.riposte(self,obs,now,hunter_move,move)
+        if note then return reply,note end
     end
     if obs.pressure and obs.pressure.mode=="press" then
         prepare=nil
@@ -1952,8 +2256,28 @@ local function decide(self,obs,now)
         obs.sneak_report = report
         if report.handled then return action, note end
     end
-    local special,why_special=Finishers.step(self,obs,now,hunter_move,move,strike,recovery_frames)
+    local special,why_special=Wing.ready(self,obs,now,move,hunter_move)
     if why_special then return special,why_special end
+    special,why_special=Duel.down_draw(self,obs,now,hunter_move)
+    if why_special then return special,why_special end
+    special,why_special=Duel.down_step(self,obs,now,hunter_move)
+    if why_special then return special,why_special end
+    special,why_special=Duel.down_shoulder(self,obs,now,hunter_move)
+    if why_special then return special,why_special end
+    special,why_special=Duel.critical(self,obs,now,hunter_move,move)
+    if why_special then return special,why_special end
+    special,why_special=Duel.pierce_exit(self,obs,now,hunter_move,move)
+    if why_special then return special,why_special end
+    special,why_special=Finishers.step(self,obs,now,hunter_move,move,strike,recovery_frames)
+    if why_special then return special,why_special end
+    special,why_special=Duel.horn(self,obs,now,hunter_move,move)
+    if why_special then return special,why_special end
+    special,why_special=Duel.short_end(self,obs,now,hunter_move,move)
+    if why_special then return special,why_special end
+    special,why_special=Duel.after_tackle(self,obs,now,hunter_move,move)
+    if why_special then return special,why_special end
+    local push,why_push=Exchange.shoulder(self,obs,now,hunter_move,strike)
+    if why_push then return push,why_push end
     if self.charge_until then
         -- Patch 014 wp00globalactionparam: LV3 at 2.30 s, overcharge at 3.00 s.
         if Lifecycle.charge_check(self,obs,now,hunter_move) then
@@ -1965,7 +2289,10 @@ local function decide(self,obs,now)
         local started = not self.charge_action or not hunter_move or hunter_move == self.charge_action
         local ready = started and (level >= 3 or obs.max_charge == true)
         local charge_distance = strike and strike.distance or number(obs.aim_distance) and obs.aim_distance or obs.distance
-        if category == "opening" and charge_distance <= 9 and not ready and now < self.charge_until then
+        local crit=self.ordinary_charge and self.ordinary_charge.critical and move=="cDamageCriticalHit"
+            and obs.motion_bank_id==3 and obs.motion_id==79 and obs.exchange
+            and (obs.exchange.frames or 0)>=99 and obs.distance<17 and not obs.storm and not obs.ground_escape
+        if (crit or category == "opening" and charge_distance <= 9) and not ready and now < self.charge_until then
             if obs.charge_request and obs.charge_request.state~="confirmed" then
                 return nil,"await charge startup"
             end
@@ -1976,17 +2303,19 @@ local function decide(self,obs,now)
     end
     if now < self.next_input then
         local draw=active and strike and strike.reachable and self.last_input=="approach"
-            and now-self.last_input_at>=.055 and obs.drawn==false and obs.move_action_enabled
+            and now-self.last_input_at>=(obs.strike_plan and .018 or .055) and obs.drawn==false and obs.move_action_enabled
             and (hunter_move=="cRun" or hunter_move=="cDash")
         local chain=active and strike and strike.reachable and self.last_input=="attack"
             and self.chain_attempts==0 and now>=self.next_chain and slash_chain[hunter_move]
             and gs_window(obs,hunter_move,GSPlan.chain(obs,hunter_move))
             and input_ready(obs,hunter_move,GSPlan.chain(obs,hunter_move))
-        if not draw and not chain then return nil,"input settling" end
+        if not draw and not chain and not Exchange.interrupt_settle(self,obs,now,hunter_move,strike) then
+            return nil,"input settling"
+        end
         obs.early_draw,obs.early_chain=draw or nil,not not chain
     end
     local cancel, why = self:cancel_swing(obs, now, hunter_move)
-    if cancel then return cancel, why end
+    if why then return cancel,why end
     -- Navigation cannot take over a committed finisher. Guard and dodge have
     -- already had a chance to use the measured cancel paths above.
     if finishing_swing(hunter_move) then return nil, "great sword finishing swing" end
@@ -2032,7 +2361,7 @@ local function decide(self,obs,now)
             local heal=not pending and self:heal_item(obs,now) or nil
             if heal or pending then
                 local yaw=obs.bearing_deg+(self.side=="left" and -90 or 90)
-                local move_away={direction=draw_directions[math.floor((yaw+22.5)/45)%8+1],
+                local move_away={direction=draw_directions[math.floor((yaw+22.5)/45)%8+1],move_yaw=yaw,
                     sprint=not (drinks[heal or obs.pending_item_name] or
                         (self.drink_walk_until and now<self.drink_walk_until)),duration=.26}
                 return self:emit(now,.16,"strafe","verify emergency heal before mounting",
@@ -2055,6 +2384,19 @@ local function decide(self,obs,now)
     end
     -- The long drink can be used en route. Start short buffs nearer the encounter.
     local buff = self:buff_item(obs, now)
+    -- A distant automatic transfer is time otherwise lost to a drink
+    -- at the next landing. Never interrupt a local exchange or evade.
+    if self.config.input_backend=="gamepad" and obs.target_profile=="rey_dau" and obs.quest_id==450
+        and obs.mounted and obs.mount_navigating and not obs.drawn and cruising and distance>=110
+        and obs.in_combat==false and (obs.health_ratio or 1)<.54 and not self.rescue
+        and not self.sharpen_select and not self.sharpening and not obs.item_pending
+        and not obs.damage_action and now>=(self.ride_heal_after or 0)
+        and self:can_use(obs,"mega_potion",now) then
+        self.ride_heal_after=now+42
+        local item,note=self:use(obs,"mega_potion",now)
+        item.riding_buff=true
+        return item,note
+    end
     if self.sharpen_select and Edge.travel(obs,true) and not self.rescue then
         return nil,"riding to target"
     end
@@ -2251,12 +2593,25 @@ local function decide(self,obs,now)
             local arc=Pressure.retreat(obs,self.side,walking)
             if arc then direction=draw_directions[arc] end
         end
-        local movement = {direction=direction, sprint=not walking, duration=0.36}
+        local movement = {direction=direction, sprint=not walking, duration=0.36,
+            move_yaw=not near_wall and obs.recovery_arc and obs.recovery_arc.yaw or nil}
         return self:emit(now, 0.19, "strafe", walking and "walk clear while drinking" or "retreat to heal",
             self:add_side_item(movement, obs, item, now))
     end
     if near_wall and not in_reach then
         return self:emit(now, .18, "strafe", "sidestep arena wall", {direction=self.side, duration=.28})
+    end
+    if active and obs.exchange then
+        local step,note=Exchange.reserve(self,obs,now)
+        if note then return step,note end
+        if not block then
+            step,note=StrikePlan.step(self,obs,now,hunter_move,move or "",strike)
+            if note then Progress.approach(self,obs,now);return step,note end
+        end
+        if not in_reach then
+            step,note=Exchange.redirect(self,obs,now,hunter_move,move or "",strike)
+            if note then Progress.approach(self,obs,now);return step,note end
+        end
     end
     if not in_reach and block and angle<=24 and aim_on_part and obs.target_profile=="rey_dau" then
         local dir=Progress.recover(self,obs,now,block)
@@ -2267,14 +2622,19 @@ local function decide(self,obs,now)
     if correction == "flank" then
         return self:emit(now, 0.22, "strafe", "move to a reachable flank", {direction=self.side, duration=0.34})
     elseif correction == "align" then
-        return self:emit(now, 0.16, "approach", "align hunter with strike point", {duration=0.13})
+        return self:emit(now, 0.16, "approach", "align hunter with strike point",
+            {duration=0.13,move_yaw=bearing,stick=.76})
     end
     if active and not in_reach then
         local lead=Landing.approach(obs,strike)
         if lead then bearing,angle=lead,math.abs(lead) end
     end
     local chasing = not in_reach and obs.weapon_type == 0 and distance >= 6.5
-    if (distance > 10 or chasing) and angle >= 14 and angle <= 55 and not body_aligned then
+    if self.config.input_backend=="gamepad" and not in_reach and angle>tolerance and not body_aligned
+        and obs.move_action_enabled==true and obs.drawn==false and not obs.mounted and not self.melee_focus
+        and not obs.ground_escape and not obs.rail_escape and not obs.storm and distance>=5.3 then
+        steer=math.max(-18,math.min(18,bearing*.52))
+    elseif (distance > 10 or chasing) and angle >= 14 and angle <= 55 and not body_aligned then
         steer = math.max(-18, math.min(18, bearing * 0.5))
     elseif angle > tolerance and not body_aligned then
         return self:emit(now, 0.10, "turn", "face target", {degrees = math.max(-65, math.min(65, bearing))})
@@ -2294,7 +2654,8 @@ local function decide(self,obs,now)
             (distance >= 9 or self.sprint_chase or obs.drawn == false)
         local sprint = self.sprint_chase == true
         local duration = distance > 12 and 0.45 or 0.26
-        local movement = {duration = duration, sprint = sprint, steer_degrees = steer}
+        local movement = {duration = duration, sprint = sprint, steer_degrees = steer, move_yaw=bearing,
+            stick=not sprint and distance<4 and .76 or 1}
         if sprint and item_on_foot and (hunter_move=="cDash" or hunter_move=="cRun")
             and Rey.heal_in_stride(obs,recovery_frames) then
             self:add_side_item(movement,obs,self:heal_item(obs,now,true),now)
@@ -2361,6 +2722,10 @@ local function decide(self,obs,now)
             local keys=Finishers.request(self,obs,now,"pierce",aim_kind)
             return self:emit(now, 0.35, "focus_strike", "pierce exposed target", keys)
         end
+        local preserve=Exchange.before_attack(self,obs,now,hunter_move)
+        if preserve then return nil,preserve end
+        preserve=StrikePlan.before(self,obs,now,hunter_move,move,strike)
+        if preserve then return nil,preserve end
         if slash_chain[hunter_move] then
             -- The first trial produced a hit with cVerticalSlash, followed by
             -- cStrongVerticalSlash. Buffer the next input once the stroke has
@@ -2409,18 +2774,27 @@ local function decide(self,obs,now)
             input.duration = hold + 0.10
             return self:emit(now, 0.10, "charge", input.draw_direction and "moving draw charge" or "great sword punish", input)
         end
-        local heading=active and obs.drawn==false and Landing.draw_angle(strike)
+        local heading=active and obs.drawn==false and (StrikePlan.aim(obs) or Landing.draw_angle(strike))
         if heading and choice then choice.draw_lead=heading end
         local input = slash_input(obs, heading or bearing, body_aligned)
+        if input.draw_direction then input.draw_yaw=StrikePlan.stick_aim(strike,bearing) end
         return self:emit(now, 0.60, "attack", input.draw_direction and "moving draw slash" or "great sword quick slash", input)
     end
     return self:emit(now, category == "opening" and 0.24 or 0.34, "attack", category or move)
 end
 
 function Combat:invalidate()
+    self.free_lane=nil
+    self.hover=nil
+    self.strong_end=nil
+    self.edge_until,self.block_aim_until=nil,nil
+    self.aim_again,self.aim_renew=nil,nil
     Lifecycle.reset(self)
     self.next_input,self.next_evade,self.next_chain=0,0,0
     self.guard_until,self.tackle_setup,self.offset_cast=nil,nil,nil
+    self.down_roll,self.glide_wait,self.pierce_turn,self.guard_refill=nil,nil,nil,nil
+    self.horn_step,self.horn_turn,self.clear_edge=nil,nil,nil
+    self.wing_plan,self.wing_ready,self.return_step=nil,nil,nil
     self.offset_probe,self.sharpening,self.sharpen_select=nil,nil,nil
     self.burst_sent,self.burst_guard,self.beam_guard=nil,nil,nil
     self.spark_course,self.ground_guard,self.ground_input=nil,nil,nil
@@ -2428,6 +2802,13 @@ function Combat:invalidate()
     self.lane,self.ride_lane,self.escape_step,self.early_roll=nil,nil,nil,nil
     self.orbit,self.last_input,self.last_input_at=nil,nil,nil
     self.chain_state,self.body_key,self.body_sample,self.body_reacted=nil,nil,nil,nil
+    self.reading,self.pivot,self.before_hunter,self.intercept=nil,nil,nil,nil
+    self.topple,self.roll_entry,self.clear_ray,self.deferred_roll=nil,nil,nil,nil
+    self.charge_bridge,self.block_carry=nil,nil
+    self.rise_hold,self.rise_sent,self.stopped_slide=nil,nil,nil
+    self.last_counter,self.counter_edge,self.slam_wait=nil,nil,nil
+    self.drift_step=nil
+    self.return_arc,self.post_tech=nil,nil
     self.route_pending,self.armor_hold,self.blade_observation,self.cover_retry=nil,nil,nil,nil
     self.storm=nil
     self.armed_phase,self.armed_action=nil,nil
@@ -2438,6 +2819,9 @@ end
 
 function Combat:step(obs,now)
     if type(obs)~="table" or not number(now) then return nil,"invalid sample" end
+    obs.duel,obs.blade_track,obs.face_step,obs.offset_timing,obs.guard_renew=nil,nil,nil,nil,nil
+    obs.horn_line,obs.queued_guard=nil,nil
+    obs.wing_plan,obs.wing_trail,obs.wing_prep=nil,nil,nil
     if self.last_uid and self.last_uid~=obs.target_unique_index then self:invalidate() end
     if obs.mounted==false then self.orbit=nil end
     self.last_uid=obs.target_unique_index
@@ -2450,10 +2834,15 @@ function Combat:step(obs,now)
         self.next_input=now+.065
         intent,detail=nil,"wait for roll exit before attacking"
     elseif route=="roll_tackle" then
-        self.next_input,self.charge_until=now+.17,nil
-        obs.gs_route,obs.tackle_lead_frames=route,start
-        intent,detail={action="tackle",tackle_source=route,duration=.11},"shoulder from confirmed roll"
-        GSDefense.expect(self,obs,now,intent)
+        if self.roll_entry and self.roll_entry==self.hunter_since then
+            self.next_input=now+.07
+            intent,detail=nil,"await confirmed shoulder transition"
+        else
+            self.next_input,self.charge_until,self.roll_entry=now+.17,nil,self.hunter_since
+            obs.gs_route,obs.tackle_lead_frames=route,start
+            intent,detail={action="tackle",tackle_source=route,duration=.11},"shoulder from confirmed roll"
+            GSDefense.expect(self,obs,now,intent)
+        end
     end
     if not intent and detail=="riding to target" then
         intent=Edge.request(self,obs,now,self.hunter_move)
@@ -2468,6 +2857,9 @@ function Combat:step(obs,now)
     if (intent and intent.action~="approach") or obs.damage_action or obs.mounted then
         Progress.interrupt(self)
     end
+    local guided,order,note=Wing.guide(self,obs,now,intent,detail)
+    if guided then intent,detail=order,note
+    else intent,detail=Duel.guide(self,obs,now,intent,detail) end
     Lifecycle.record(self,obs,now,intent,detail)
     return intent,detail
 end

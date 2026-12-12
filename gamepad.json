@@ -1,0 +1,9 @@
+{
+  "yaw_rate": 221.07,
+  "right_deadzone": 0.24,
+  "response_power": 2.0,
+  "horizontal_sign": 1,
+  "focus": "hold",
+  "item_cycle": "B",
+  "confirm": "A"
+}

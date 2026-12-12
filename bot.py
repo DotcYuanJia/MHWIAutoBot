@@ -181,14 +181,24 @@ def install(game, data):
     print("Installed. In a running game select REFramework > ScriptRunner > Reset scripts.")
 
 
-def run(game, data, operation="hunt", quest=None, resume=False, parts=None):
-    from orange_input import Executor
+def run(game, data, operation="hunt", quest=None, resume=False, parts=None, trial_seconds=None,
+        backend="gamepad"):
+    from orange_input import controller_for
+    from input_timer import InputTimer
+    trial=None
+    if trial_seconds is not None:
+        from short_trial import Trial
+        if operation!="hunt" or str((quest or {}).get("asset_id"))!="600100" or not 1<=trial_seconds<=600:
+            raise SystemExit("Short trials require quest 600100 and a contact limit between 1 and 600 seconds.")
+        trial=Trial(trial_seconds)
     status_path = data / "status.json"
     initial = read(status_path)
     if not initial.get("boot") or time.time() - status_path.stat().st_mtime > 6:
         raise SystemExit("No live REFramework heartbeat. Load the game and reset scripts.")
     if initial.get("phase") in {"error", "load_error"}:
         raise SystemExit(str(initial.get("detail")))
+    if backend=="gamepad" and operation not in ("check","shadow") and initial.get("gamepad_protocol")!=1:
+        raise SystemExit("The gamepad scripts are not loaded. Run python bot.py install and reset scripts in REFramework.")
     if operation == "restock" and initial.get("supports_restock") is not True:
         raise SystemExit("Install the updated scripts and reset REFramework scripts before standalone restock.")
     if operation in {"hunt", "check", "drill", "shadow"}:
@@ -203,40 +213,51 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None):
             raise SystemExit("This quest is for Wounded Hollow training only. Use drill.")
         if operation == "drill" and quest["stage_symbol"] != "ST401":
             raise SystemExit("drill is only available for Wounded Hollow quests.")
-    controller = Executor(game / "MonsterHunterWilds.exe")
-    # b054e0: three counts per requested degree turned this camera only
-    # 0.31 degrees. Correct most of the error and re-read bearing each tick.
-    controller.mouse_counts_per_degree = 7.2
     lock = (data / "worker.lock").open("a+b")
     lock.seek(0)
     try:
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
     except OSError:
+        lock.close()
         raise SystemExit("A pilot is already running")
     session = uuid.uuid4().hex
     folder = ROOT / "runs"
     folder.mkdir(exist_ok=True)
     trace = folder / (time.strftime("%Y%m%d-%H%M%S") + "-" + session[:6] + ".jsonl")
     cmd = {"boot": initial["boot"], "session": session, "operation": operation, "resume": resume}
+    readonly=operation in ("check","shadow")
+    cmd["config"]={"input_backend":"readonly" if readonly else backend}
     if parts is not None:
-        cmd["config"] = {"parts": parts}
+        cmd["config"]["parts"]=parts
     task = "Camp restock"
     if quest:
         cmd["quest"] = quest["asset_id"]
         label = {"check": "Quest check", "hunt": "Offline hunt", "drill": "Wounded Hollow drill",
                  "restock": "Camp restock", "shadow": "Read-only observation"}[operation]
         task = f"{label} · {quest['title']} · {quest['enemy_name']}"
-    print(f"{task}. Focus the game. F8 stops input. Log: {trace}", flush=True)
+    try:
+        controller = controller_for(game / "MonsterHunterWilds.exe",backend,read_only=readonly)
+    except (OSError,ValueError,TypeError) as e:
+        lock.close()
+        raise SystemExit(f"Unable to initialize input. Hunt not started. {e}") from e
+    gamepad=backend=="gamepad" and not readonly
+    mode=f"Xbox / XInput {controller.slot}" if gamepad else "read-only" if readonly else "keyboard / mouse"
+    print(f"{task} · {mode}. Focus the game. F8 stops input. Log: {trace}", flush=True)
     last_seq, last_phase, last_detail, last_record = -1, "", "", 0
-    lease, started, focus_last = 0, time.monotonic(), None
+    lease, started, focus_last = 0, time.perf_counter(), None
     last_heartbeat = started
     reader = StatusReader(status_path)
     previous_action = None
     detailed = operation in ("shadow","drill") or (operation == "hunt" and cmd.get("quest") == "600100")
     try:
-        with trace.open("w", encoding="utf-8", buffering=1) as log:
+        with trace.open("w", encoding="utf-8", buffering=1) as log, InputTimer(gamepad) as timer:
+            if gamepad:
+                # XInput sees hot-plug before the game does. Let the
+                # game attach while the report stays exactly neutral.
+                if not controller.wait_for_game(lambda: ctypes.windll.user32.GetAsyncKeyState(0x77) & 0x8000):
+                    return "stopped by F8"
             while True:
-                now = time.monotonic()
+                now = time.perf_counter()
                 controller.poll()
                 if ctypes.windll.user32.GetAsyncKeyState(0x77) & 0x8000:
                     return "stopped by F8"
@@ -259,25 +280,40 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None):
                 seq = status.get("sequence")
                 if status.get("session") == session and seq != last_seq:
                     status = dict(status)
+                    status["input_backend"]=cmd["config"]["input_backend"]
                     intent = status.get("intent")
                     phase = status.get("phase")
                     detail = status.get("detail")
                     if intent and operation in ("check","shadow"):
                         return "blocked Unexpected input during quest inspection"
+                    stop_reason=None
+                    if trial and phase not in END and not status.get("outcome"):
+                        stop_reason=trial.inspect(phase,status.get("obs") or {},now-started,foreground)
+                        if stop_reason:
+                            controller.release()
+                            status["trial_stop"]=stop_reason
+                            if intent:status["dispatch"]="trial_stop"
                     status["status_file_age_ms"] = round(1000*max(0,file_age),2)
                     if last_seq >= 0 and seq>last_seq+1:
                         status["skipped_statuses"] = seq-last_seq-1
-                    if intent and phase not in END:
+                    if intent and phase not in END and not stop_reason:
                         if phase in {"hunt","travel"} and file_age>.25:
                             controller.release()
                             status["dispatch"] = "stale"
                         elif foreground:
-                            before = time.monotonic()
-                            status["dispatch"] = "sent" if controller.apply(intent) else "rejected"
+                            before = time.perf_counter()
+                            sent=controller.apply(intent,obs=status.get("obs"),phase=phase)
+                            status["dispatch"] = "sent" if sent else "rejected"
+                            if gamepad and sent:
+                                status["gamepad"]=controller.last_request
                             status["dispatch_elapsed"] = round(before-started,5)
-                            status["dispatch_cost_ms"] = round((time.monotonic()-before)*1000,3)
+                            status["dispatch_cost_ms"] = round((time.perf_counter()-before)*1000,3)
                         else:
                             status["dispatch"] = "no_focus"
+                    if gamepad:
+                        receipts=controller.take_receipts()
+                        if receipts:
+                            status["xinput_receipts"]=receipts
                     sample = status.get("obs") or {}
                     action = (sample.get("action_name"), sample.get("hunter_action_name"),
                               sample.get("hit_count"), sample.get("body_attack_set"))
@@ -285,7 +321,7 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None):
                                    and sample.get("mounted") and (sample.get("distance") or 1e6) <= 85)
                     engaged = (phase in {"hunt","shadow"} or nearby_ride) and sample.get("target_found")
                     record_frame = engaged and (action != previous_action or detailed)
-                    if (record_frame or phase != last_phase or detail != last_detail or intent
+                    if (record_frame or stop_reason or phase != last_phase or detail != last_detail or intent or status.get("xinput_receipts")
                             or status.get("item_request") or sample.get("sharpening")
                             or sample.get("offset_response") or now-last_record >= 1):
                         record = dict(status, elapsed=round(now-started, 3), foreground=foreground, operation=operation)
@@ -297,17 +333,24 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None):
                     if phase != last_phase:
                         print(f"{now-started:7.1f}s {phase}  {status.get('detail','')}", flush=True)
                     last_seq, last_phase, last_detail = seq, phase, detail
+                    if stop_reason:
+                        print(f"{now-started:7.1f}s sample stop  {stop_reason}",flush=True)
+                        return "stopped short trial " + stop_reason
                     if phase in END:
                         if operation == "restock" and status.get("supply"):
                             print(json.dumps(status["supply"], ensure_ascii=False, indent=2))
                         return phase + " " + str(status.get("detail", ""))
                     if phase in {"waiting", "loading", "quest_end", "target_gap", "idle"}:
                         controller.release()
-                time.sleep(0.014)
+                timer.sleep(.005 if gamepad and foreground else .014)
     finally:
-        controller.release()
-        write(data / "command.json", dict(cmd, enabled=False))
-        lock.close()
+        try:
+            controller.close()
+        finally:
+            try:
+                write(data / "command.json", dict(cmd, enabled=False))
+            finally:
+                lock.close()
         if detailed and trace.exists():
             from analyze_hunt import report
             review = trace.with_suffix(".md")
@@ -320,12 +363,17 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", choices=("gamepad","keyboard"), default="gamepad",
+                        help="Use a virtual Xbox controller (default) or keyboard and mouse.")
     parser.add_argument("command", choices=["install", "list", "pick", "check", "run", "drill", "shadow", "restock", "status", "stop"])
     parser.add_argument("--parts", choices=["live","shadow"], help="Compare hit-zone choices in shadow mode or apply them in live mode. The shadow command never sends input.")
     parser.add_argument("--quest", help="Quest ID or exact Chinese title. Use a keyword with list.")
     parser.add_argument("--resume", action="store_true", help="Resume only the specified quest if it is already in progress.")
+    parser.add_argument("--trial-seconds", type=int, help="Stop a 600100 trial after this many seconds in contact or a major mistake. The quest keeps running.")
     parser.add_argument("--game", type=Path, default=DEFAULT_GAME)
     args = parser.parse_args()
+    if args.trial_seconds is not None and args.command!="run":
+        parser.error("--trial-seconds applies only to run")
     if args.resume and args.command not in {"run", "drill"}:
         parser.error("--resume applies only to run and drill")
     if args.quest is not None and args.command not in {"list","check","run","drill","restock","shadow"}:
@@ -363,7 +411,8 @@ def main():
                 default = "109005" if args.command == "drill" else DEFAULT_QUEST
                 quest = select_quest(quests, default if args.quest is None else args.quest)
         operation = "hunt" if args.command in {"pick", "run"} else args.command
-        result = run(game, data, operation, quest, args.resume, args.parts)
+        options={} if args.trial_seconds is None else {"trial_seconds":args.trial_seconds}
+        result = run(game, data, operation, quest, args.resume, args.parts, backend=args.input, **options)
         print(result)
         return 0 if result.startswith(("complete", "stopped")) else 1
     return 0

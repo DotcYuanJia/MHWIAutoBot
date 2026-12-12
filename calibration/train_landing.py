@@ -11,7 +11,7 @@ from pathlib import Path
 from statistics import median
 
 WIDTH=22
-LEADS=(26,62,125,196)
+LEADS=(26,62,125,156,196,358)
 PARTS={"head","left_foot","right_foot","left_wing","right_wing"}
 GLIDE=("cBladeGlide","cToBladeGlide","cBladeSwingFly")
 
@@ -40,7 +40,7 @@ def joints(o,h,root):
 
 def read(path):
     rows=[]
-    previous=None
+    previous=old_hunter=before=None
     segment=occurrence=0
     with path.open(encoding="utf-8-sig") as stream:
         for line in stream:
@@ -55,13 +55,14 @@ def read(path):
                     and o.get("target_profile")=="rey_dau" and not o.get("loading")):
                 previous=None
                 continue
-            identity=(r.get("session"),r.get("boot"),o["target_unique_index"])
+            identity=(r.get("session"),r.get("boot"),o["target_unique_index"],o.get("target_object_address"))
             root,hunter=point(o["target_position"]),point(o["player_position"])
             action=(o.get("action_name") or "").rsplit(".",1)[-1]
             clip=(action,o.get("motion_bank_id"),o.get("motion_id"))
             if not previous or previous[0]!=identity or not 0<t-previous[1]<.4:
                 segment+=1
                 previous=None
+                old_hunter=before=None
             if not previous or previous[2]!=clip or f+6<previous[3]:occurrence+=1
             previous=identity,t,clip,f
             pts=joints(o,hunter,root)
@@ -69,11 +70,22 @@ def read(path):
             unit=axis/abs(axis) if 1.2<=abs(axis)<=30 else None
             part=(o.get("aim_decision") or {}).get("selected",o.get("aim_kind"))
             actor=(o.get("hunter_action_name") or "").rsplit(".",1)[-1]
+            if actor!=old_hunter:
+                if not (actor.startswith("cAttackToWalk") and (old_hunter or "").startswith("cAttackToWalk")):
+                    before=old_hunter
+                old_hunter=actor
             lead=None
             if (r.get("intent") or {}).get("action")=="attack" and r.get("dispatch")=="sent" and not o.get("wakeup"):
                 if o.get("drawn") is False:lead=62
+                elif actor=="cStrongVerticalSlash" or (actor=="cTackle" and
+                        (o.get("gs_flags") or {}).get("tackle_category")==2 and
+                        (o.get("gs_flags") or {}).get("tackle_index")==17):lead=358
+                elif actor.startswith("cGuardReaction_Tech"):lead=156
+                elif actor.startswith("cAttackToWalk") and o.get("hunter_motion_id")==346 and (before or "").startswith("cGuardReaction_Tech"):lead=156
+                elif actor.startswith("cAttackToWalk") and o.get("hunter_motion_id")==341 and (o.get("hunter_action_frame") or 0)<=55 and before in ("cStrongVerticalSlash","cVerticalSlash"):
+                    lead=358 if before=="cStrongVerticalSlash" else 196
                 elif actor in ("cVerticalSlash","cTackle"):lead=196
-                elif actor!="cStrongVerticalSlash":lead=125
+                else:lead=125
             approaching=(r.get("dispatch")=="sent" and (r.get("intent") or {}).get("action") in ("approach","turn")
                     and r.get("detail") in ("run to striking distance","face target","close distance")
                     and o.get("drawn") is False and o.get("mounted") is False and not o.get("damage_action")

@@ -245,13 +245,21 @@ function B.route(o,now,move,release)
         end
     end
     if not e then return end
-    local low=1000
+    local low,direct,fan=1000,1000,1000
     for _,h in ipairs(pose.hunter) do
-        for _,s in ipairs(shapes) do low=min(low,(G.gap(h,s,0,0,0,0))) end
+        for i,s in ipairs(shapes) do
+            local gap=G.gap(h,s,0,0,0,0)
+            low=min(low,gap)
+            if want=="fan" and e.stage~="impact" then
+                if i==1 then direct=min(direct,gap) else fan=min(fan,gap) end
+            end
+        end
     end
     local lead=max(0,(release-o.action_frame)/63)
     local info={id=e.id,stage=e.stage,family=e.family,source=source,age=now-e.at,gap=low,lead=lead,count=#shapes,
         mounted=pose.mounted,shapes=shapes}
+    if direct<1000 then info.direct_gap=direct end
+    if fan<1000 then info.fan_gap=fan end
     o.beam_risk=info
     if low>4.8 or source=="aim" and low>1.4 then return end
     local p,t=o.player_position,o.target_position

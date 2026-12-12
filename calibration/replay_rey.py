@@ -24,6 +24,14 @@ CASES = {
     "096685": (150.75,152.91,183.03,185.34,201.16,278.55,337.86,377.26,464.17,536.08),
     "f06b5a": (132.11,135.09,143.23,193.14,268.25,293.45,359.17,464.45,465.11,503.36,504.91,
                567.55,647.97,737.25,791.92,888.64,889.83,967.55,1308.89),
+    "0f370c": (132.50,132.62,136.984,212.38,277.937,368.031,372.578,388.656,514.703,690.75,768.672,903.094),
+    "dc59b0": (103.828,148.109,231.422,270.578,325.406,348.562,352.203,406.625,486.187,
+               520.093,564.718,599.172,772.734,780.609,870.062,1253.422,1350.984,1399.781),
+    "e67c96": (125.484,150.984,154.437,181.093,209.953,226.14,303.45,400.83,455.234,
+               725.22,773.5,781.70,830.843,876.22),
+    "998c5a": (84.907,85.750,89.313,89.829,92.297,94.969,96.954,102.985,103.11,105.922,107.172,
+               109.469,125.829,127.204,128.532,137.297,140.891,141.047),
+    "8a0d50": (112.719,123.937,124.062,143.016,144.203,144.281,150.734,156.219,183.766,214.328,261.219,261.344),
 }
 
 
@@ -31,7 +39,7 @@ def describe(order):
     if not order:
         return "—"
     fields=[str(order[k]) for k in ("action","direction","tackle_source") if order.get(k)]
-    if order.get("sprint"):fields.append("+Shift")
+    if order.get("sprint"):fields.append("+sprint")
     return " ".join(fields)
 
 
@@ -40,7 +48,7 @@ def replay(path, times, root=ROOT, observe=None):
     lua = LuaRuntime()
     lua.globals().project = root.resolve().as_posix()
     lua.execute('package.path=project.."/?.lua;"..package.path')
-    new = lua.eval('function() return require("orange.combat").new() end')
+    new = lua.eval('function(backend) return require("orange.combat").new({input_backend=backend}) end')
     decide = lua.eval("""function(bot, o, now)
         local i, reason = bot:step(o,now)
         return i,reason
@@ -61,9 +69,9 @@ def replay(path, times, root=ROOT, observe=None):
                 and o.get("quest_id")==450 and o.get("target_profile")=="rey_dau"):
             session=last=None
             continue
-        key = r.get("session"),r.get("boot"),o.get("target_unique_index")
+        key = r.get("session"),r.get("boot"),o.get("target_unique_index"),r.get("input_backend")
         if key != session or last is None or not 0<r["observed_at"]-last<=.65:
-            bot,session = new(),key
+            bot,session = new(r.get("input_backend")),key
         last=r["observed_at"]
         # Recompute decisions and transient response records from sensor inputs.
         for field in ("combo_defense","gs_response","combat_plan","rey_response","rey_recovery_frames",
@@ -74,7 +82,9 @@ def replay(path, times, root=ROOT, observe=None):
                       "approach_prediction","glide_path","roll_sheathe","offset_response","sharpening",
                       "ground_escape","sharpen_selection","ride_orbit","pressure","rey_chain",
                       "early_draw","rail_timing","gs_plan","gs_route","gs_clock","gs_chain","hit_route",
-                      "offset_declined","beam_risk","storm","storm_result","finisher_result","strike_exposure"):
+                      "offset_declined","beam_risk","storm","storm_result","finisher_result","strike_exposure",
+                      "exchange","rey_forecast","rey_readback","rey_tempo","rey_selection","early_chain","rescue_deferred",
+                      "rey_attention","strike_plan"):
             o.pop(field, None)
         live=lua.table_from(o,recursive=True)
         action,reason = decide(bot,live,r["observed_at"])

@@ -46,6 +46,16 @@ local function close_capture()
     if capture then capture:close(); capture = nil end
     capture_session = nil
 end
+-- A separate read-only lease for Xbox calibration at base camp. Never
+-- advance the quest state machine from a calibration command.
+local next_pad_probe=0
+local function pad_probe(now)
+    local obs=sensors.sample(false)
+    obs.offline=quest.offline()
+    local gui=sdk.get_managed_singleton("app.GUIManager")
+    obs.full_screen=gui and gui:call("isOpenFullScreenUI")
+    return {phase="pad_probe",obs=obs,observed_at=now}
+end
 re.on_script_reset(close_capture)
 local runtime = loaded and implementation or nil
 local next_poll, next_tick, next_status, last_phase = 0, 0, 0, nil
@@ -72,6 +82,19 @@ re.on_application_entry("UpdateBehavior", function()
     local enabled = command.boot == boot and command.enabled == true
         and type(command.until_time) == "number" and command.until_time >= os.time()
         and not reframework:is_drawing_ui()
+    if command.mode=="pad_probe" and enabled and type(command.session)=="string" and command.session:match("^%x+$") then
+        close_capture()
+        if now>=next_pad_probe then
+            next_pad_probe=now+.033
+            local ok,value=pcall(pad_probe,now)
+            local view=ok and value or {phase="error",detail=tostring(value)}
+            sequence=sequence+1
+            view.boot,view.sequence,view.session=boot,sequence,command.session
+            view.gamepad_protocol=1
+            json.dump_file(folder.."status.json",view,-1)
+        end
+        return
+    end
     if command.mode == "training" then
         if enabled and type(command.session) == "string" and command.session:match("^%x+$") then
             if capture_session ~= command.session then
@@ -130,6 +153,7 @@ re.on_application_entry("UpdateBehavior", function()
         status.boot, status.sequence, status.session = boot, sequence, command.session
         last_phase=status.phase
         status.supports_restock = runtime ~= nil and runtime.supports_restock == true
+        status.gamepad_protocol=runtime and 1 or nil
         status.quest_protocol = runtime and runtime.quest_protocol
         json.dump_file(folder .. "status.json", status, -1)
     end
