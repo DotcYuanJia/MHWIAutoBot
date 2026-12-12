@@ -85,7 +85,7 @@ def metrics(path):
         if o.get("finisher_result") and o["finisher_result"]["state"] in ("contact","reaction"):
             controls[o["finisher_result"]["kind"]+"_"+o["finisher_result"]["state"]]+=1
         response=o.get("offset_response") or {}
-        if (response.get("proof") and short(o.get("action_name"))=="cDamageParry"
+        if (response.get("proof") and short(o.get("action_name")) in ("cDamageParry","cDamageParryFly")
                 and isinstance(response.get("age"),(int,float)) and isinstance(r.get("observed_at"),(int,float))):
             # A single long stagger can exceed four seconds. Join it to
             # the actual offset request instead of splitting on duration.

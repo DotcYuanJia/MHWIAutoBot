@@ -1155,6 +1155,11 @@ function Combat:defend(obs, now, move, category)
         local key,note=Wing.route(self,obs,now,move,self.hunter_move,offset_delay(obs,self.hunter_move))
         if note then return key,note end
     end
+    if not (nearby_shape or body_eta or ground or spark or timed_shot or close_beam or fireball)
+        and obs.distance>=24 and glide_contact then
+        local key,note=Wing.return_line(self,obs,now,self.hunter_move,move)
+        if note then return key,note end
+    end
     if not reach or obs.distance > reach or obs.mounted == true then return nil end
     if not obs.exchange and not fireball and not nearby_shape and not timed_shot and not close_beam and not king
         and category ~= "area" and obs.targeting_player == false then return nil end
@@ -2109,6 +2114,7 @@ local function decide(self,obs,now)
     local rescue, rescue_reason = self:rescue_knockdown(obs, now, hunter_move)
     if rescue_reason then return rescue, rescue_reason end
     local cover,source=GSPlan.continue_block(obs,hunter_move,move,now)
+    if not cover then cover,source=Wing.carry(self,obs,now,hunter_move,move) end
     if cover and (not self.guard_until or self.guard_until<now+cover-.10)
         and now>=(self.cover_retry or 0) then
         self.guard_until,self.cover_retry=now+cover,now+.23
@@ -2117,6 +2123,9 @@ local function decide(self,obs,now)
         if source=="pulse" and obs.storm and obs.storm.source=="point" and obs.storm.last then
             self.block_carry={uid=obs.target_unique_index,owner=obs.target_object_address,source=source,at=now,last=now,
                 impact=now+obs.storm.lead,expires=math.min(now+cover,obs.storm.last+.16)}
+        elseif source=="glide" then
+            self.block_carry={uid=obs.target_unique_index,owner=obs.target_object_address,source=source,
+                at=now,last=now,impact=now+obs.wing_carry.left,expires=now+cover}
         elseif source=="body" then
             self.block_carry={uid=obs.target_unique_index,owner=obs.target_object_address,source=source,at=now,last=now,
                 impact=now+obs.hit_forecast.entry,expires=now+cover}
@@ -2256,7 +2265,9 @@ local function decide(self,obs,now)
         obs.sneak_report = report
         if report.handled then return action, note end
     end
-    local special,why_special=Wing.ready(self,obs,now,move,hunter_move)
+    local special,why_special=Duel.depart(self,obs,now,hunter_move,move)
+    if why_special then return special,why_special end
+    special,why_special=Wing.ready(self,obs,now,move,hunter_move)
     if why_special then return special,why_special end
     special,why_special=Duel.down_draw(self,obs,now,hunter_move)
     if why_special then return special,why_special end
@@ -2292,7 +2303,8 @@ local function decide(self,obs,now)
         local crit=self.ordinary_charge and self.ordinary_charge.critical and move=="cDamageCriticalHit"
             and obs.motion_bank_id==3 and obs.motion_id==79 and obs.exchange
             and (obs.exchange.frames or 0)>=99 and obs.distance<17 and not obs.storm and not obs.ground_escape
-        if (crit or category == "opening" and charge_distance <= 9) and not ready and now < self.charge_until then
+        if (crit or category == "opening" and charge_distance <= 9
+            or Duel.keep_on_fall(self,obs,now,hunter_move,move)) and not ready and now < self.charge_until then
             if obs.charge_request and obs.charge_request.state~="confirmed" then
                 return nil,"await charge startup"
             end
@@ -2767,8 +2779,12 @@ local function decide(self,obs,now)
             end
             if toppled then hold = math.min(hold, 6.05 - (now - self.move_started)) end
             self.charge_until = now + hold
-            self.charge_action = GSPlan.chain(obs,hunter_move)=="spirit" and "cSpiritCharge"
+            self.charge_action = Exchange.charge_link(self,obs,hunter_move,down_left)
+                or GSPlan.chain(obs,hunter_move)=="spirit" and "cSpiritCharge"
                 or (hunter_move == "cVerticalSlash" or hunter_move == "cTackle") and "cStrongCharge" or "cCharge"
+            if obs.exchange and hunter_move=="cAttackToWalk" and self.charge_action=="cSpiritCharge" then
+                obs.exchange.held_transition=true
+            end
             Lifecycle.charge_request(self,obs,now)
             local input = slash_input(obs, bearing, body_aligned)
             input.duration = hold + 0.10
@@ -2794,7 +2810,8 @@ function Combat:invalidate()
     self.guard_until,self.tackle_setup,self.offset_cast=nil,nil,nil
     self.down_roll,self.glide_wait,self.pierce_turn,self.guard_refill=nil,nil,nil,nil
     self.horn_step,self.horn_turn,self.clear_edge=nil,nil,nil
-    self.wing_plan,self.wing_ready,self.return_step=nil,nil,nil
+    self.wing_plan,self.wing_ready,self.return_step,self.aimed_guard=nil,nil,nil,nil
+    self.return_pivot=nil
     self.offset_probe,self.sharpening,self.sharpen_select=nil,nil,nil
     self.burst_sent,self.burst_guard,self.beam_guard=nil,nil,nil
     self.spark_course,self.ground_guard,self.ground_input=nil,nil,nil
@@ -2821,7 +2838,7 @@ function Combat:step(obs,now)
     if type(obs)~="table" or not number(now) then return nil,"invalid sample" end
     obs.duel,obs.blade_track,obs.face_step,obs.offset_timing,obs.guard_renew=nil,nil,nil,nil,nil
     obs.horn_line,obs.queued_guard=nil,nil
-    obs.wing_plan,obs.wing_trail,obs.wing_prep=nil,nil,nil
+    obs.wing_plan,obs.wing_trail,obs.wing_prep,obs.wing_carry=nil,nil,nil,nil
     if self.last_uid and self.last_uid~=obs.target_unique_index then self:invalidate() end
     if obs.mounted==false then self.orbit=nil end
     self.last_uid=obs.target_unique_index

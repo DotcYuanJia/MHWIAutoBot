@@ -125,7 +125,10 @@ def events(rows):
                 if eligible and h=="cTackle":s["shoulder"]+=1
                 if eligible and h in ROLLS and p not in ROLLS:s["roll"]+=1
                 if eligible and h=="cSpiritSideSlash":s["leap"]+=1
-                if m=="cDamageParry" and pt!=m:s["offset"]+=1
+            # Aerial offsets have their own enemy reaction. A flinch may
+            # begin one sample after the hunter has already changed clip.
+            if m in ("cDamageParry","cDamageParryFly") and pt not in ("cDamageParry","cDamageParryFly"):
+                s["offset"]+=1
             if stroke and stroke[0]!=h:finish();stroke=None
             if not stroke and h in STROKES and h!=p and eligible:
                 stroke=[h,now,last==h if dh>0 and dd>0 else False,True]

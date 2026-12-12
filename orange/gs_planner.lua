@@ -203,6 +203,12 @@ function P.keep_drawn(o,h,intent)
     if not f or not i or not o.distance then return end
     local near=o.distance<32 and (m=="cBladeGlideFromGlide" or m=="cBladeGlideFromGlideToGround"
         or m=="cBladeGlideFromGroundToGround" or m=="cToBladeGlideFromGroundToGroundAttack")
+    -- A returning pass can briefly leave the 32 m range while still
+    -- committed to the player. Do not allow an incidental heal/chase
+    -- order to force a 51f sheathe when the head sample drops out.
+    local far_pass=o.distance>=32 and o.distance<=41.5 and o.target_id==23 and o.targeting_player==true
+        and (bank==50 and (i==214 or i==215) and m=="cBladeGlideFromGroundToGround"
+            or bank==2 and (i==166 or i==167) and f<15 and m=="cToBladeGlideFromGroundToGroundAttack")
     local shot=o.distance<15 and (m=="cRailgunShortRange" or m=="cToRailgunShortRangeTakeOff")
         and (bank==50 and (f>22 or o.target_id==23 and o.distance<=10 and (o.stamina_ratio or 0)>.55)
             or bank==2)
@@ -212,11 +218,15 @@ function P.keep_drawn(o,h,intent)
         and ((bank==50 and (i==179 or i==180)) or (bank==2 and (i==86 or i==87) and f<=118))
     local shock=o.storm and o.storm.source=="point" and o.storm.lead>=0 and o.storm.lead<.70
     local flight=o.rey_response=="wing_windup" or o.rey_response=="wing_entry"
-    if not (near or shot or shock or flight or returning) then return end
+    if not (near or shot or shock or flight or returning or far_pass) then return end
     intent.sprint,intent.side_item,intent.item_mode=false,nil,nil
     if intent.action=="sprint" then intent.action="strafe" end
     o.gs_route="keep_drawn"
-    if returning and intent.action=="approach" then
+    if far_pass and o.bearing_deg then
+        intent.direction,intent.move_yaw,intent.duration="forward",o.bearing_deg,.128
+        intent.steer_degrees=min(17,max(-17,o.bearing_deg*.60))
+        intent.forward=nil
+    elseif returning and intent.action=="approach" then
         intent.action="strafe"
         intent.direction="forward"
         intent.move_yaw=o.bearing_deg

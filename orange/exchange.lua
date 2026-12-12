@@ -127,11 +127,31 @@ function X.topple(c,o,t,m)
     return math.max(1,left)
 end
 
+-- d1bf55 L4438. A head turn passed through 341 while the true
+-- charge route stayed open. A tap still produced 326, but at level 2
+-- with over eight seconds of knockdown left at the input. Require
+-- both the actual preceding 237 action and the live spirit bit.
+function X.charge_link(c,o,h,left)
+    local x=o.exchange
+    if not (c.config and c.config.input_backend=="gamepad") or not pilot(o) or not x
+        or not left or left<275 or x.stage~="topple" or x.link~="spirit"
+        or x.from~="cStrongVerticalSlash" or h~="cAttackToWalk" or c.before_hunter~="cStrongVerticalSlash"
+        or o.hunter_motion_bank_id~=20 or o.hunter_motion_id~=341 or not o.hunter_action_frame
+        or o.hunter_action_frame<0 or o.hunter_action_frame>49 or not o.drawn or o.gs_sensor_error
+        or not o.gs_flags or not clean(o) or o.ground_events or o.beam_events or c.offset_cast
+        or not (o.aim_decision and o.aim_decision.ready and o.aim_decision.selected=="head")
+        or (o.head_age or 1)>.15 or (o.head_distance or 99)>5.85 or math.abs(o.head_bearing_deg or 180)>40
+        or math.abs(o.head_facing_bearing_deg or 180)>32 or (o.health_ratio or 0)<.37 then return end
+    local bit=Plan.measured(o,"spirit")
+    if bit and bit.open then return "cSpiritCharge" end
+end
+
 function X.charge(c,o,h,left)
     -- Running cut ~0.7s, plain strong ~2.0s, true *last* hit ~3.64s.
     -- With room for the full path, spend the extra hold on the final hit.
     -- With room for two cuts only, put the hold on the second one.
     if c.charge_until then return left>=55 end
+    if X.charge_link(c,o,h,left) then return true end
     local route=Plan.chain(o,h)
     -- 7d5a01/a8f64d: a quick 326 still reached LV2 and needed
     -- 3.63..3.67s for the last hit. Spend the extra ~0.4s at the head

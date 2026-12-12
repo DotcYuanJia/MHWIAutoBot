@@ -217,4 +217,120 @@ do
     o.motion_id,o.motion_leaf.tree_end=212,15
     assert(not W.read(o,"cBladeGlideFromGroundToGround"))
 end
+-- d1bf55: an inherited RT must survive 0 -> 7. Losing the actor,
+-- geometry or frontal angle must not start a new blind guard.
+do
+    local c,o=sample("cGuardReaction_Middle",128,57.97)
+    o.motion_bank_id,o.motion_id,o.action_frame=2,167,23.35
+    o.guard_active,o.gs_flags.guard,o.stamina=true,true,92.5
+    o.body_attack_set,o.body_attack_shapes,o.body_attack_at=0,23,9.98
+    o.hit_forecast={uid=22,source="active",state="uncertain",gap=7.41,at=9.98,angle=22.66,tracks=23,
+        total=23,danger_set=0,activation=14,danger_activation=14,closing_speed=61.61}
+    local function carry()return W.carry(c,o,10,c.hunter_move,"cToBladeGlideFromGroundToGroundAttack")end
+    local hold,source=carry()
+    assert(hold>.65 and source=="glide" and o.wing_carry.request==7)
+    o.hit_forecast.tracks=18;assert(not carry())
+    o.hit_forecast.tracks=23;o.facing_bearing_deg=124;assert(not carry())
+    o.facing_bearing_deg=8;o.guard_active=false;assert(not carry())
+    o.guard_active=true;o.hit_forecast.activation=15;assert(not carry())
+    o.hit_forecast.activation=14;o.hit_forecast.at=9.5;assert(not carry())
+end
+do
+    local D=require("orange.duel")
+    local c,o=sample("cAttackToWalk",346,19)
+    o.exchange={move="cToSlashLeftDoubleSecond"}
+    o.motion_bank_id,o.motion_id,o.action_frame=2,87,63.4
+    o.body_attack_set,o.body_attack_shapes,o.body_attack_distance,o.body_attack_at=2,16,3.41,9.98
+    o.gs_tracks.guard={source="bits",open=true}
+    local q={uid=22,source="active",state="uncertain",gap=2.88,at=9.98,tracks=16,total=16,
+        danger_set=2,activation=4,danger_activation=4,closing_speed=9.35,lower=.74,overlap=false}
+    local function ask(t)return D.frontal(c,o,t,c.hunter_move,"cToSlashLeftDoubleSecond",q,.05)end
+    local first,note=ask(10)
+    assert(not first and note and o.duel.choice=="time_return_guard")
+    q.at,o.body_attack_at=10.04,10.04
+    assert(ask(10.05).action=="guard")
+    c.guard_until,c.aimed_guard,c.next_evade=nil,nil,0
+    q.entry=.14
+    assert(ask(10.05).action=="guard","immediate threat overrides delay")
+end
+do
+    local c,o=sample("cIdle",8,1)
+    o.motion_bank_id,o.motion_id,o.action_frame=50,215,25
+    o.distance,o.facing_bearing_deg,o.focus_active=35.44,110.8,true
+    o.head_axis_offset=9.22
+    local m="cBladeGlideFromGroundToGround"
+    local function approach() return W.return_line(c,o,10,c.hunter_move,m) end
+    o.targeting_player=false;assert(not approach())
+    o.targeting_player=true
+    local move=approach()
+    assert(move and move.action=="approach" and move.exit_focus and not move.sprint)
+    local gs=require("orange.gs_planner")
+    o.action_name="app.Em0156_00Action."..m
+    o.head_axis_offset=nil
+    local order={action="strafe",move_yaw=42,sprint=true}
+    assert(gs.keep_drawn(o,c.hunter_move,order))
+    assert(not order.sprint and order.move_yaw==o.bearing_deg)
+    o.targeting_player=false
+    local free={action="strafe",sprint=true}
+    assert(not gs.keep_drawn(o,c.hunter_move,free) and free.sprint)
+end
+do
+    local c,o=sample("cAimWalk",2,9)
+    o.hunter_motion_bank_id,o.aim_type,o.focus_active=21,3,true
+    o.motion_id,o.motion_leaf.tree_end,o.action_frame=213,49,20
+    assert(route(c,o,"cBladeGlideFromGroundToGround",10,.06).action=="offset")
+    M.observe(c,o,10.2,"cIdleToParryCharge")
+    o.hunter_motion_bank_id=20
+    change(c,o,"cParrySlashHitL",482,12)
+    o.action_name="app.Em0156_00Action.cDamageParryFly"
+    o.parry_success,o.parry_target_address=true,"monster A"
+    assert(not M.observe(c,o,10.6,c.hunter_move))
+    assert(o.offset_response.stagger=="air" and not c.offset_probe.follow)
+    change(c,o,"cCloseMove",482,89)
+    o.aim_distance=6.6
+    local a=M.observe(c,o,10.95,c.hunter_move)
+    assert(a and a.offset_follow and a.forward)
+    change(c,o,"cCloseSlash",483,72)
+    o.aim_distance,o.aim_bearing_deg,o.aim_reachable=4,5,true
+    assert(not M.observe(c,o,11.2,c.hunter_move) and not c.offset_probe.extension)
+end
+do
+    local c,o=sample("cDash",2,19)
+    local m="cToBladeGlideFromGlideEnd"
+    o.action_name="app.Em0156_00Action."..m
+    o.aim_active,o.slinger_aim_active,o.drawn=false,false,false
+    o.gs_flags=nil
+    o.distance=27.05;o.health_ratio=.62
+    o.target_position={x=23.6,y=13.17,z=0}
+    o.motion_id,o.action_frame=160,15
+    local k={index=51,row=11,runtime=342003122}
+    o.rey_ai={at=9.92,move=o.action_name,state=2,table_id=1,interrupt=-1,
+        arg_category=0,arg_index=131,main=k}
+    o.enemy_intent={current_index=131,current_category=0,sample_at=9.96}
+    o.rey_attention={source="module_and_command",player=true}
+    local function prep()return W.ready(c,o,10,m,c.hunter_move)end
+    k.row=6;assert(not prep())
+    k.index,k.row=82,3;assert(not prep())
+    k.index,k.row=51,11;o.rey_ai.at=9;assert(not prep())
+    o.rey_ai.at=9.94;o.enemy_intent.change_requested=true;assert(not prep())
+    o.enemy_intent.change_requested=false
+    local order=prep()
+    assert(order and order.wing_draw and order.action=="guard" and not c.offset_cast)
+    assert(not prep())
+end
+do
+    local c,o=sample("cDash",240,61)
+    local r=require("orange.gs_response")
+    o.drawn=false;o.aim_active=false;o.slinger_aim_active=false
+    o.motion_id,o.action_frame=163,99.5
+    o.stamina,o.health=145,150
+    o.head_distance,o.head_axis_along,o.head_axis_offset=3.94,2.77,2.97
+    o.beam_events={{stage="warning",family="large",id=2,at=9.66,start={x=1,y=2,z=3}}}
+    local function try()return r.running_guard(c,o,10,c.hunter_move,"cToRailgunAttack") end
+    assert(not try())
+    o.beam_uid=22;o.beam_events[1].terrain={};assert(not try())
+    o.beam_events[1].terrain=nil;o.slinger_aim_active=true;assert(not try())
+    o.slinger_aim_active=false
+    assert(try().action=="guard" and c.beam_guard.until_at>10.7)
+end
 print("Ground pairs, lateral glide, front alignment, actual draw, one shot and no false chase passed")

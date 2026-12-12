@@ -146,6 +146,36 @@ local function pending(o)
     local e=o.enemy_intent
     return e and (e.change_requested or e.end_requested or e.end_trigger or e.next_name)
 end
+
+-- d1bf55 L2468. The returning wing changed from request 0 to 7
+-- between 2/167 and 2/27. A distance of 7.41 m was closing at 61.6
+-- m/s, but the new set had no history. Releasing RT during 128
+-- produced 122 and an early roll. Only extend an active frontal guard.
+function W.carry(c,o,t,h,m)
+    local f,id=o.action_frame,o.motion_id
+    if not actor(c,o) or not o.drawn or not o.guard_active or not o.gs_flags or not o.gs_flags.guard
+        or o.gs_flags.guard_locked or o.gs_sensor_error or c.charge_until or c.offset_cast or c.tackle_setup
+        or (o.stamina_ratio or 0)<.46 or (o.stamina or 0)<46 or abs(o.facing_bearing_deg)>38
+        or not (m=="cToBladeGlideFromGroundToGroundAttack" or m=="cToBladeGlideFromGroundAttack"
+            or m=="cBladeGlideFromGlide" or m=="cBladeGlideFromGlideToGround")
+        or not (h=="cGuardReaction_Middle" and o.hunter_motion_id==128
+            or h=="cGuardReaction_Large" and o.hunter_motion_id==127)
+        or o.hunter_motion_bank_id~=20 or not o.hunter_action_frame or o.hunter_action_frame<37
+        or o.motion_bank_id~=2 or not f or (id~=166 and id~=167) or f<14 or f>26
+        or o.storm or o.ground_escape or o.rail_escape or o.beam_risk or pending(o)
+        or o.body_attack_read_error or o.ground_sensor_error then return end
+    local q=o.hit_forecast
+    if not q or q.source~="active" or q.state~="uncertain" or q.entry or q.eta
+        or not q.at or t<q.at or t-q.at>.06 or q.at~=o.body_attack_at
+        or o.body_attack_set~=0 or q.danger_set~=0 or q.uid~=o.target_unique_index
+        or q.tracks~=23 or q.total~=23 or o.body_attack_shapes~=23 or not q.activation
+        or q.activation~=q.danger_activation or (q.closing_speed or 0)<24
+        or abs(q.angle or 180)>50 or q.flank or (q.gap or 99)>11.4 or q.gap<=0
+        or q.gap/q.closing_speed>.28 then return end
+    local left=(26-f+35)/clamp(o.rey_tempo.rate or 63,56,75)
+    o.wing_carry={request=id==166 and 0 or 7,gap=q.gap,speed=q.closing_speed,left=left}
+    return clamp(left+.15,.54,.9),"glide"
+end
 local function pulse_clear(o,t)
     if not o.ground_events then return true end
     if o.ground_uid~=o.target_unique_index then return false end
@@ -319,9 +349,32 @@ end
 -- by a horizontal pass. The turning 101/102 instead led to migration.
 -- This prior may preserve a drawn weapon or prepare RT. It never
 -- supplies the direction, timing or permission for an offset.
+local function prepare_pass(o,t,m)
+    local b,i,f=o.motion_bank_id,o.motion_id,o.action_frame
+    if not f or not i then return end
+    if m=="cTakeOffDash" and b==1 and (i==28 or i==29) and f<=42 then
+        return "takeoff",i==29 and f>16
+    end
+    -- In d1bf55 L4647 the hunter was running forward with the blade
+    -- away when 51/11 preceded a second low pass. 62/7 also led to
+    -- small projectiles. RT here only prepares a block. It never
+    -- selects Y+B until a new observed 217/218 and an eligible pose.
+    if m~="cToBladeGlideFromGlideEnd" or b~=50 or i<159 or i>162 or f>70 then return end
+    local a,j=o.rey_ai,o.enemy_intent
+    local k=a and a.main
+    if not k or not j or not a.at or t<a.at or t-a.at>.17 or not j.sample_at or t<j.sample_at or t-j.sample_at>.11
+        or k.runtime~=342003122 or a.state~=2 or a.table_id~=1 or a.interrupt~=-1
+        or (a.next_interrupt or -1)~=-1 or a.update or a.attack_stay or a.move~=o.action_name
+        or a.arg_category~=0 or a.arg_index~=131 or j.current_index~=a.arg_index or j.current_category~=0
+        or not (k.index==51 and k.row==11 or k.index==62 and k.row==7)
+        or not o.rey_attention or o.rey_attention.source~="module_and_command"
+        or o.rey_attention.player~=true then return end
+    return "repeat_pass",f>33
+end
+
 function W.ready(c,o,t,m,h)
-    if m~="cTakeOffDash" or not actor(c,o) or o.motion_bank_id~=1
-        or (o.motion_id~=28 and o.motion_id~=29) or not o.action_frame or o.action_frame>42
+    local kind,late=prepare_pass(o,t,m)
+    if not kind or not actor(c,o)
         or o.distance<7.5 or o.distance>29 or not o.move_action_enabled or not h
         or o.guard_active or o.slinger_aim_active or o.item_pending or c.offset_cast or c.charge_until
         or c.block_carry or c.tackle_setup or c.rescue or t<(c.guard_until or 0)
@@ -343,15 +396,17 @@ function W.ready(c,o,t,m,h)
     local d,dy=geometry(o,1)
     if not d or d<6.2 or d>27 or abs(dy)>15 or not simple and d>22 and o.motion_id==28 then return end
     local yaw=o.bearing_deg
-    local late=o.motion_id==29 and o.action_frame>16
-    if not simple and not s.draw and not late and d<22 and abs(yaw)<40 and abs(o.facing_bearing_deg)<48
-        and (o.health_ratio or 0)>=.65 and t>=(c.next_evade or 0) then
+    local repeated=kind=="repeat_pass"
+    if not simple and not s.draw and not late and d<(repeated and 25.5 or 22)
+        and abs(yaw)<40 and abs(o.facing_bearing_deg)<48 and t>=(c.next_evade or 0)
+        and (o.health_ratio or 0)>=(repeated and .60 or .65) then
         s.draw=t
-        o.wing_prep={mode="draw",range=d}
-        return c:emit(t,.1,"guard","prepare drawn guard during takeoff",{duration=.095,wing_draw=true})
+        o.wing_prep={mode="draw",range=d,source=kind}
+        return c:emit(t,.1,"guard",repeated and "prepare blade for possible repeated pass"
+            or "prepare drawn guard during takeoff",{duration=.095,wing_draw=true})
     end
     s.next=t+.083
-    o.wing_prep={mode=simple and "face" or "close",range=d}
+    o.wing_prep={mode=simple and "face" or "close",range=d,source=kind}
     if simple and d<10.5 then
         return c:emit(t,.075,"turn","retain blade facing during takeoff",
             {degrees=clamp(yaw*.78,-25,25),track_blade=true,blade_yaw=clamp(yaw*.78,-25,25),
@@ -456,6 +511,36 @@ function W.route(c,o,t,m,h,delay)
     o.duel={choice="wing_offset",set=q.set,hold=hold,part=q.mode,side=q.side}
     return c:emit(t,.082,"offset","intercept the measured wing with rising slash",
         {duration=hold,track_blade=true,blade_yaw=tracking,wing_offset=true})
+end
+
+-- d1bf55 L6802..6809. The retreating monster was 35 m away
+-- with one frame of 215 left. Sprinting began a 51f sheathe and
+-- spent the roll before the return. Preserve movement *toward*
+-- the selected pass, then hand control back to the live hit reader.
+function W.return_line(c,o,t,h,m)
+    if not actor(c,o) or o.distance<24 or o.distance>41.5 or not o.drawn
+        or not o.move_action_enabled or not steps[h] or not o.gs_flags or o.gs_flags.guard_locked
+        or o.gs_sensor_error or o.guard_active or o.body_attack_read_error or o.ground_sensor_error
+        or o.item_pending or o.ground_events or o.storm or o.ground_escape or o.beam_risk or o.rail_escape
+        or c.charge_until or c.block_carry or c.offset_cast or c.tackle_setup or (c.guard_until or 0)>t
+        or (o.body_attack_shapes or 0)>0 or (o.stamina_ratio or 0)<.22
+        or not o.action_frame or (o.head_age or 1)>.18 or o.targeting_player~=true
+        or abs(o.bearing_deg)>60 or not o.head_axis_offset or o.head_axis_offset>11.5 then return end
+    local i,b,f=o.motion_id,o.motion_bank_id,o.action_frame
+    local jump=m=="cBladeGlideFromGroundToGround" and b==50 and (i==214 or i==215)
+    local pass=m=="cToBladeGlideFromGroundToGroundAttack" and b==2 and (i==166 or i==167) and f<15
+    if not jump and not pass then return end
+    local cmd=o.enemy_intent
+    if cmd and cmd.next_name and not (jump and cmd.next_name:match("cToBladeGlideFromGroundToGroundAttack$"))
+        then return end
+    if o.rey_attention and o.rey_attention.player==false then return end
+    if (c.return_pivot or 0)>t then return nil,"hold drawn stance for returning glide" end
+    c.return_pivot=t+.061
+    local yaw=o.bearing_deg
+    o.wing_prep={mode="glide_face",range=o.distance,yaw=yaw,from=o.facing_bearing_deg}
+    return c:emit(t,.066,"approach","keep blade facing returning glide",
+        {move_yaw=yaw,duration=.132,steer_degrees=clamp(yaw*.65,-16,16),
+            exit_focus=o.focus_active and abs(o.facing_bearing_deg)>40,wing_step=true})
 end
 
 -- During charge, continue following the incoming side rather than

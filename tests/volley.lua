@@ -165,4 +165,47 @@ do
     o.slinger_aim_active=true;assert(not brace())
     o.slinger_aim_active=false;o.stamina=40;assert(not brace())
 end
+do
+    local c,o=sample("cAttackToWalk",341,27.42)
+    c.before_hunter="cStrongVerticalSlash"
+    o.aim_decision={selected="head",ready=true}
+    o.exchange={from=c.before_hunter,link="spirit",stage="topple",move="cDamageDown",frames=502}
+    o.gs_tracks.spirit={source="bits",open=true,pre=false}
+    o.head_distance,o.head_bearing_deg,o.head_facing_bearing_deg=5.57,-36.68,-24.17
+    local function check()return X.charge_link(c,o,c.hunter_move,o.exchange.frames)end
+    assert(check()=="cSpiritCharge" and X.charge(c,o,c.hunter_move,502))
+    o.gs_tracks.spirit.open=false;assert(not check())
+    o.gs_tracks.spirit.open=true;o.exchange.frames=210;assert(not check())
+    o.exchange.frames=502;o.hunter_action_frame=57;assert(not check())
+    o.hunter_action_frame=27;o.aim_decision.selected="left_wing";assert(not check())
+    o.aim_decision.selected="head";c.before_hunter="cVerticalSlash";assert(not check())
+end
+do
+    local c,o=sample("cSpiritCharge",326,70)
+    o.motion_bank_id,o.motion_id,o.action_frame=3,14,94
+    o.head_distance,o.distance,o.aim_distance=7.31,11.63,12.83
+    o.exchange={stage="topple",frames=493}
+    o.charge_request={state="confirmed"}
+    c.charge_until=5.11
+    c.topple={uid=4,owner="p",id=14,serial=1}
+    c.ordinary_charge={uid=4,critical=true,expected="cSpiritCharge",entered=2.73,until_at=5.11}
+    local function hold()return D.keep_on_fall(c,o,4,c.hunter_move,"cDamageDown") end
+    assert(hold() and c.charge_until==5.11)
+    o.max_charge=true;assert(not hold())
+    o.max_charge=false;o.motion_id=16;assert(not hold())
+    o.motion_id=14;o.storm={lead=.2};assert(not hold())
+    o.storm=nil;c.topple.serial=2;assert(not hold())
+end
+do
+    local c,o=sample("cStrongVerticalSlash",237,68)
+    local function depart()return D.depart(c,o,4,c.hunter_move,"cTakeOffDashTurn")end
+    o.motion_bank_id,o.motion_id=1,124
+    assert(not select(2,depart()),"never assume a retreat during active combat")
+    o.in_combat=false
+    assert(select(2,depart())=="skip true slash on confirmed zone departure")
+    o.hunter_action_frame=84
+    local a=depart()
+    assert(a and a.sprint and a.action=="approach")
+    o.storm={lead=.18};assert(not select(2,depart()))
+end
 print("Measured bite release, continuous guard, glide rollover, grounded shoulder and actual horn gates passed")

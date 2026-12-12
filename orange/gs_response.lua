@@ -118,6 +118,29 @@ function R.running_guard(c,o,t,h,m,q)
         return block(c,o,t,q.entry+.28,"draw guard into measured contact")
     end
     local beam=o.beam_risk
+    -- d1bf55 L6221: the large shot had an owned warning without
+    -- a terrain point or an aim endpoint. Within four metres of the
+    -- jaw, the roll at f108 expired before the live beam at f127.
+    -- Only propose RT from real sheathed running with no slinger aim.
+    if not beam and c.config and c.config.input_backend=="gamepad" and m=="cToRailgunAttack"
+        and o.motion_bank_id==50 and o.motion_id and o.motion_id>=163 and o.motion_id<=166
+        and o.action_frame and o.action_frame>=96 and o.action_frame<=105 and o.beam_uid==o.target_unique_index
+        and o.aim_active==false and o.slinger_aim_active==false and o.in_combat and not o.rail_escape
+        and not o.ground_events and (o.body_attack_shapes or 0)==0 and not o.body_attack_read_error
+        and (h=="cRun" or h=="cDash") and math.abs(o.facing_bearing_deg)<=34
+        and (o.head_age or 1)<=.16 and (o.head_distance or 99)<=5.4 and (o.head_axis_offset or 99)<3.65
+        and (o.head_axis_along or -1)>=.6 and (o.health or 0)>=54 and (o.stamina_ratio or 0)>.56
+        and (o.stamina or 0)>59 then
+        for _,v in ipairs(o.beam_events or {}) do
+            if v.id==2 and v.family=="large" and v.stage=="warning" and v.start and not v.target and not v.terrain
+                and v.at and t>=v.at and t-v.at<.55 then
+                local hold=(111-o.action_frame)/63+.64
+                c.evaded=true
+                c.beam_guard={move=c.move_started,until_at=t+hold,sent=t}
+                return block(c,o,t,hold,"draw guard under cannon with no terrain endpoint")
+            end
+        end
+    end
     if beam and beam.family=="middle" and m=="cRailgunMiddle" and beam.source~="aim"
         and beam.sector~=nil and beam.gap<=.55 and beam.lead>=.064 and beam.lead<=.21 then
         local hold=beam.lead+.43

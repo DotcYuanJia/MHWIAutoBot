@@ -4,9 +4,9 @@
 
 An offline solo hunting bot for **Monster Hunter Wilds** on Steam. One Great Sword hunter and a Palico handle the quest from acceptance to carving, rewards and return to camp.
 
-**A Silent Flash · Arch-Tempered Rey Dau · 18:30.40 · Zero faints**
+**A Silent Flash · Arch-Tempered Rey Dau · 18:30.40 · Zero faints** · [Tested build](https://github.com/DotcYuanJia/MHWIAutoBot/commit/20bca911998cb9a5fed4af51aae50c32855328b8)
 
-The bot now uses a virtual Xbox controller by default. It adjusts position for paired wing sweeps and returning glides, then chooses an offset, guard or follow-up.
+The bot now uses a virtual Xbox controller by default. It adjusts position for paired wing sweeps and returning glides, then chooses an offset, guard or follow-up. Later guard and charge adjustments have only been tested offline.
 
 <p align="center">
   <img src="docs/media/rey-roar-tackle.gif" width="49%" alt="Tackle through a roar" />

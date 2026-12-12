@@ -227,16 +227,25 @@ function M.observe(c,o,now,h)
     local info={source=p.origin,set=p.set,age=age,hold=p.hold,lead=p.lead,proof=p.proof,
         state=state,changed=state~=p.state,follow=p.observed,actual_hold=p.actual_hold}
     o.offset_response,p.state=info,state
+    local airborne=(o.action_name or ""):match("cDamageParryFly$")~=nil
+    local grounded=(o.action_name or ""):match("cDamageParry$")~=nil
+    if p.ok and (grounded or airborne) then
+        info.stagger=airborne and "air" or "ground"
+    end
     if p.wing then
         if hit_actions[h] then p.wing_reaction=h end
         info.wing,info.reaction=p.wing,p.wing_reaction
         -- cParrySlashHitM can mitigate the body while the monster
         -- continues the return sweep. Only actual stagger or chase
         -- permits another attack. Let the electric field own RT.
-        if not p.ok or not ((o.action_name or ""):match("cDamageParry$") or h=="cCloseMove")
+        if not p.ok or not (grounded or airborne or h=="cCloseMove")
             or o.storm or o.ground_escape or o.beam_risk or o.rey_spark_frame then return end
+        -- d1bf55: 482 led into CloseMove before the successful two-hit
+        -- chase. Do not use the ground extension during the shorter
+        -- airborne reaction.
+        if airborne and hit_actions[h] then return nil,"wait for airborne offset chase" end
     end
-    if p.ok and c.offset_probe and (o.action_name or ""):match("cDamageParry$")
+    if p.ok and c.offset_probe and grounded
         and hit_actions[h] and not hit_window[o.hunter_motion_id] and not o.storm then
         -- The old physical set can remain visible on the success frame.
         -- Let the game enter CloseMove before issuing any new input.
@@ -245,7 +254,7 @@ function M.observe(c,o,now,h)
     if p.ok and p.observed=="cCloseSlash" and c.offset_probe and not p.extension
         and h=="cCloseSlash" and o.hunter_motion_bank_id==20 and o.hunter_motion_id==483
         and o.hunter_action_frame and o.hunter_action_frame>=63 and o.hunter_action_frame<=108
-        and (o.action_name or ""):match("cDamageParry$") and not o.storm
+        and grounded and not o.storm
         and not (o.enemy_intent and o.enemy_intent.change_requested) and (o.body_attack_shapes or 0)==0
         and o.aim_reachable and (o.aim_distance or 99)<=4.8 and (o.aim_age or 1)<=.18
         and o.facing_bearing_deg and o.bearing_deg and o.aim_bearing_deg

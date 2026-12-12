@@ -416,6 +416,27 @@ function D.critical(c,o,t,h,m)
         {duration=budget+.055,critical_spirit=true})
 end
 
+-- d1bf55 L5159..5202. A wound stagger changed to a real knockdown
+-- during 326. The selected wing briefly went from 2.7 m to 15.3 m,
+-- then came back while over six seconds remained. Keep the existing Y
+-- hold through this transition only; the original deadline never moves.
+function D.keep_on_fall(c,o,t,h,m)
+    local q,p,x=c.topple,c.ordinary_charge,o.exchange
+    if not p or not p.critical or not q or not q.id or not x or x.stage~="topple"
+        or m~="cDamageDown" or o.motion_bank_id~=3 or (o.motion_id~=14 and o.motion_id~=15
+            and o.motion_id~=17 and o.motion_id~=18) or (x.frames or 0)<275
+        or h~="cSpiritCharge" or not active(c,o) or not o.drawn or not clear(o)
+        or o.ground_events or o.beam_events or o.gs_sensor_error or not o.rey_tempo
+        or q.uid~=o.target_unique_index or p.uid~=q.uid or q.owner~=o.target_object_address
+        or q.serial~=o.rey_tempo.serial or p.expected~=h or not p.entered or not p.until_at
+        or t<p.entered or t-p.entered>2.36 or t>=p.until_at or c.charge_until~=p.until_at
+        or not o.charge_request or o.charge_request.state~="confirmed"
+        or (o.head_distance or 99)>8.75 or (o.head_age or 99)>.16 or (o.distance or 99)>13.4
+        or o.max_charge or (o.charge_level or 0)>=3 then return end
+    x.keep_on_fall=true
+    return true
+end
+
 -- A wound animation may outlive the actual stagger. At L6820 a small
 -- roar replaced it while 537 still accepted both B and Y. Y went to 326
 -- for nearly four seconds as the monster took off. Turn during the
@@ -493,6 +514,25 @@ function D.frontal(c,o,t,h,m,q,delay)
     if not eta and not (sweep and q.tracks==q.total and f>=61 and f<=96 and q.gap and q.gap<3.5
         and (q.closing_speed or 0)>2) then return end
     if q.flank and abs(q.impact_angle or q.angle or 180)>76 then return end
+    -- d1bf55 L466..472. RT at f63 lasted .40 s before contact,
+    -- beyond the guard point. Only spend one short observation interval
+    -- if all 16 live sweep shapes are presently well separated and a
+    -- fresh guard is immediately available on 346. Re-evaluate on ETA.
+    if sweep and not eta and f<74 and q.state=="uncertain" and q.total==16 and q.tracks==16
+        and q.at==o.body_attack_at and q.at and t>=q.at and t-q.at<.055
+        and q.activation and q.activation==q.danger_activation and q.overlap==false and (q.lower or 0)>.48
+        and q.gap>2.6 and (q.closing_speed or 99)<13 and o.hunter_motion_id==346
+        and (h=="cAttackToWalk" or h=="cAttackToWalkLater") and delay<=.075
+        and abs(o.facing_bearing_deg)<34 and not o.ground_events and not o.body_attack_read_error
+        and (GS.measured(o,"guard") or {}).open and not c.block_carry and o.rey_tempo and o.rey_tempo.serial then
+        local prev=c.aimed_guard
+        if not prev or prev.uid~=q.uid or prev.owner~=o.target_object_address or prev.serial~=o.rey_tempo.serial
+            or prev.activation~=q.activation then
+            c.aimed_guard={uid=q.uid,owner=o.target_object_address,serial=o.rey_tempo.serial,activation=q.activation}
+            o.duel={choice="time_return_guard",gap=q.gap,speed=q.closing_speed}
+            return nil,"wait one sample on the separated return wing"
+        end
+    end
     local hold=sweep and clamp((117-f)/61+.115,.39,.86) or max(.38,(eta or .23)+.25)
     c.guard_until,c.next_evade,c.evaded,c.body_reacted=t+hold,t+.32,true,true
     o.duel={choice="face_block",yaw=o.facing_bearing_deg,entry=eta,hold=hold,set=q.danger_set}
@@ -550,6 +590,36 @@ function D.free_lane(c,o,t,m)
     o.duel={choice="beam_flank",gap=e.gap,prev=prev.gap,axis=o.head_axis_offset}
     o.pressure={mode="press",reason="two clear narrow beam samples",ready=(o.aim_decision or {}).ready}
     return true
+end
+
+-- During a zone departure the exchange is gone but a foot can remain
+-- within reach for one more frame. d1bf55 L771.70 spent four seconds
+-- in a true slash while the root travelled over 70 m. On the observed
+-- exit clips, use the legal running cancel before ordinary target scoring.
+function D.depart(c,o,t,h,m)
+    if not c.config or c.config.input_backend~="gamepad" or m~="cTakeOffDashTurn"
+        or o.quest_id~=450 or o.target_profile~="rey_dau" or o.target_legendary~=2 or o.target_id~=23
+        or o.in_combat~=false or not o.target_found or not o.target_unique_index or not o.target_object_address
+        or o.weapon_type~=0 or o.mounted~=false or o.prone or o.damage_action or o.item_pending
+        or o.loading or o.ending or o.wakeup or not o.distance or o.distance>28 or not o.bearing_deg
+        or o.motion_bank_id~=1 or (o.motion_id~=101 and o.motion_id~=102 and o.motion_id~=124 and o.motion_id~=125)
+        or not clear(o) or o.ground_events or o.beam_events or o.gs_sensor_error or o.guard_active
+        or c.tackle_setup or c.offset_cast or c.charge_until or t<(c.guard_until or 0) then return end
+    if h=="cStrongVerticalSlash" and o.hunter_motion_id==237 and o.hunter_motion_bank_id==20 then
+        if not o.hunter_action_frame or o.hunter_action_frame<81 then
+            return nil,"skip true slash on confirmed zone departure"
+        end
+    elseif not (h=="cAttackToWalk" or h=="cAttackToWalkLater" or h=="cMove" or h=="cAimWalk"
+        or h=="cIdle" or h=="cMoveStop" or h=="cAimIdle" or h=="cVerticalSlash") then return end
+    if h=="cVerticalSlash" and (o.hunter_motion_id~=213 or (o.hunter_action_frame or 0)<62) then
+        return nil,"skip strong charge on confirmed zone departure"
+    end
+    if o.move_action_enabled~=true or t<c.next_input or (o.stamina_ratio or 0)<.18 then
+        return nil,"wait for movement on zone departure"
+    end
+    o.duel={choice="depart",from=h}
+    return c:emit(t,.105,"approach","run after confirmed departing monster",
+        {sprint=true,move_yaw=o.bearing_deg,steer_degrees=clamp(o.bearing_deg*.5,-18,18),duration=.22})
 end
 
 -- The return sweep, tail slam and airborne wing continue playing long
