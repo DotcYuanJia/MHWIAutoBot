@@ -39,4 +39,13 @@ a.ground_diag={spawn=true,last_ready=9.95}
 a.motion_id,a.action_frame,a.distance=128,27,8
 S.observe({},a,10,"cTurningBite","cMove")
 assert(not a.storm,"do not invent an area from timing while real points are observed")
+a.ground_status,a.ground_diag=a.ground_diag,nil
+S.observe({},a,10,"cTurningBite","cMove")
+assert(not a.storm,"lean samples retain the current field clock")
+a.ground_diag={spawn=false,last_ready=7}
+S.observe({},a,10,"cTurningBite","cMove")
+assert(not a.storm,"stale diagnostics cannot replace the current field clock")
+a.ground_diag=nil
+a.storm={source="timing",lead=.1,at=10.1,last=10.1}
+assert(not S.guard({storm={}},a,10,"cMove",.08,false))
 print("Ground spheres: height, capsule edge, drift into pulse, competing fields and measured guard passed")

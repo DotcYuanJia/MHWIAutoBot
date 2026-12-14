@@ -62,15 +62,6 @@ local function timing(o,kind,h,t)
         plan.contact_slack=left-lead
         plan.cancel_slack=left-exit
     end
-    if h=="cTackle" and Cost.leap then
-        -- A fast hit does not end the animation. For 20/218 the
-        -- first guard and dodge switch is f130 after the leap starts.
-        local leap=Cost.leap
-        local free=leap.entry_q75+130/60
-        plan.leap={touch=leap.touch_q75,cancel=free,
-            fit=left and left>=free+.04 and left<lead and kind=="spirit" or false,
-            late=left and left<leap.touch and x.stage~="roar" or false}
-    end
     local pred=o.rey_forecast
     if pred and pred.reliable and pred.source=="prior" and pred.at and t>=pred.at then
         plan.change_in=max(0,pred.lead-(t-pred.at))

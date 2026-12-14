@@ -193,15 +193,8 @@ do
     c.hunter_move="cPenetrateSlashHighHitWeakGround"
     o.hunter_motion_id,o.hunter_action_frame=537,146
     o.motion_bank_id,o.motion_id,o.action_frame=4,63,49
-    o.gs_tracks.leap={source="bits",open=true,pre=true}
     o.aim_candidates[2]=nil
     X.observe(c,o,2,"cRoarShort",c.hunter_move)
-    local input=D.pierce_exit(c,o,2,c.hunter_move,"cRoarShort")
-    assert(input and input.action=="secondary" and input.leap)
-    assert(not D.pierce_exit(c,o,2.2,c.hunter_move,"cRoarShort"))
-    c.leap_from=nil
-    o.gs_tracks.leap.open=false
-    assert(not D.pierce_exit(c,o,2.2,c.hunter_move,"cRoarShort"))
     assert(X.before_attack(c,o,2.2,c.hunter_move) and o.exchange.block=="short_reaction")
     o.weak_damage_action=true
     assert(not X.before_attack(c,o,2.21,c.hunter_move))

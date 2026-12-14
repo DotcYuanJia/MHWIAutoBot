@@ -9,7 +9,7 @@ from pathlib import Path
 import threading
 import time
 
-from orange_input import GameWindow
+from orange_input import GameWindow, valid_ride_input
 from input_timer import InputTimer
 from xbox_target import Button as B, NEUTRAL, Report, XboxTarget
 
@@ -140,7 +140,7 @@ def plan(intent, *, obs=None, phase="", held=NEUTRAL, profile=None, pending=()):
     i={"action":intent} if isinstance(intent,str) else intent
     if not isinstance(i,dict) or not isinstance(o,dict) or not isinstance(held,Report):return None
     name=i.get("action",i.get("kind"))
-    if not isinstance(name,str):return None
+    if not isinstance(name,str) or not valid_ride_input(name,o,phase):return None
     if name=="release" and not i.get("track_blade"):return ()
     parts=[]
 
@@ -154,7 +154,27 @@ def plan(intent, *, obs=None, phase="", held=NEUTRAL, profile=None, pending=()):
 
     try:
         duration=_tap_duration(i,name)
-        if name=="blade_aim":
+        if name=="ride_weapon":
+            tap(B.RB,duration)
+        elif name=="ride_knife":
+            tap(B.Y,duration)
+        elif name=="ride_brace":
+            add(Report(rt=255),duration)
+        elif name=="quest_skip":
+            if (phase!="loot" or o.get("quest_id")!=450 or o.get("success") is not True
+                    or o.get("player_ready") is not True or o.get("playing") is not False
+                    or o.get("result") or o.get("failed") or o.get("loading") or o.get("ending")):
+                return None
+            if i.get("mode")=="camera":
+                tap(B.VIEW,.095)
+            elif (i.get("mode")=="return" and o.get("hunter_action_name")=="app.PlayerCommonAction.cIdle"
+                    and o.get("drawn") is False and o.get("mounted") is False and o.get("move_action_enabled") is True
+                    and type(i.get("carved")) is int and i["carved"]>=1
+                    and (i.get("proof")=="exhausted" or i.get("proof")=="three_and_disabled" and i["carved"]>=3)):
+                tap(B.VIEW,1.6)
+            else:
+                return None
+        elif name=="blade_aim":
             # Never re-press Y, extend an offset or cancel a pending button
             # edge to move the right stick. Copy only ongoing blade inputs.
             if o.get("drawn") is not True or p.focus!="hold" or not i.get("track_blade"):
@@ -271,8 +291,12 @@ def plan(intent, *, obs=None, phase="", held=NEUTRAL, profile=None, pending=()):
             if name=="confirm":
                 button=B.B if phase=="loot" else B[p.confirm]
             elif name=="back":button=B.B if p.confirm=="A" else B.A
-            elif name=="secondary" and i.get("leap") and i.get("forward"):
-                add(Report(ly=32767),duration)
+            elif name=="sneak_attack" and i.get("rear_approach"):
+                if (phase!="hunt" or o.get("quest_id")!=450 or o.get("in_combat") is not False
+                        or o.get("mounted") is not False or o.get("drawn") is not False):
+                    return None
+                x,y=_left(i)
+                add(Report(lx=x,ly=y),.175)
             # Release the item modifier before using X, including cases
             # where the cursor reached the requested item on the first tap.
             start=.045 if held.buttons & B.LB and button in (B.X,B.B) else 0.

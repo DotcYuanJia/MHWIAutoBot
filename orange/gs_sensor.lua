@@ -128,7 +128,7 @@ local function read_index(d)
         and action_id(data(r,"_ActionID"))==d.id then return r end
 end
 
-local function read_tracks(hunter,out,full)
+local function read_tracks(hunter,out,full,lean)
     local supporter=data(hunter,"_HunterMotionSupporter")
     local tracks=data(supporter,"_WeaponCancelMotionSeq")
     out.supporter=supporter~=nil
@@ -180,8 +180,19 @@ local function read_tracks(hunter,out,full)
     end
     for k,names in pairs(routes) do
         if full or k=="tackle" or k=="strong_tackle" or k=="guard" or k=="dodge"
-            or k=="leap" or k=="strong" or k=="spirit" or k=="sheathe" or k=="offset" or k=="focus_strike" then
-            local record=read_index(cached.records[k]) or Cancel.record(k)
+            or k=="strong" or k=="spirit" or k=="sheathe" or k=="offset" or k=="focus_strike" then
+            -- The type's static cancel table was validated in indexes().
+            -- Reuse its numeric column only. Both bit arrays are sampled
+            -- from the current base layer on every single decision.
+            local desc=lean and not full and cached.records[k]
+            local live=desc and bits(desc.index)
+            local record
+            if live then
+                live.index=desc.index
+                out[k]=live
+            else
+                record=read_index(cached.records[k]) or Cancel.record(k)
+            end
             if record then
                 local idx=data(record,"_CancelIndex")
                 local flags=bits(idx)
@@ -199,7 +210,7 @@ local function read_tracks(hunter,out,full)
                     end
                 end
                 if full then out[k.."_bits"]=flags end
-            elseif wp_keys[k] then
+            elseif not live and wp_keys[k] then
                 out[k]=bits(value("app.motion_track.Wp00Cancel.WP00",wp_keys[k]))
             end
             if not out[k] and full then
@@ -239,7 +250,7 @@ function S.protection(hunter)
     return out
 end
 
-local function observe(o,hunter,training)
+local function observe(o,hunter,training,lean)
     local out=S.protection(hunter)
     o.gs_flags=out
     local name=o.hunter_action_name or o.base_action
@@ -252,7 +263,7 @@ local function observe(o,hunter,training)
         out.tackle_justed=call(a,"get__IsJusted")
     end
     local track={}
-    read_tracks(hunter,track,training)
+    read_tracks(hunter,track,training,lean)
     o.gs_tracks=track
     if training then
         o.cancel_pre_guard=Cancel.pre(hunter,"guard")
@@ -273,9 +284,9 @@ local function observe(o,hunter,training)
         end
     end
 end
-function S.sample(o,hunter,training)
+function S.sample(o,hunter,training,lean)
     if not hunter or o.weapon_type~=0 or o.mounted or (not training and not o.playing) then return end
-    local ok,err=pcall(observe,o,hunter,training)
+    local ok,err=pcall(observe,o,hunter,training,lean)
     if not ok then o.gs_sensor_error=tostring(err) end
 end
 return S

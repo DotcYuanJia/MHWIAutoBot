@@ -1,6 +1,8 @@
 -- Delayed electric fields have their own clock. Their owner may have
 -- changed action before a pulse. A submitted R is not proof of a guard.
 local S={}
+-- Previous full traces stored these two values only in ground_diag.
+local function sensor(o) return o.ground_status or o.ground_diag end
 local Discharge=require("orange.discharge")
 local sweeps={cSlashLeftDouble=86,cSlashRightDouble=87,cToSlashLeftDoubleSecond=87,cToSlashRightDoubleSecond=86}
 local wing={cBladeSwing=true,cBladeSwingFly=true,cBladeSwingFromGlide=true}
@@ -81,6 +83,7 @@ function S.observe(c,o,now,m,h)
     end
     -- Use matching measured points instead of a proximity fallback.
     local fields=o.ground_uid==s.uid and not o.ground_sensor_error and o.ground_events or {}
+    local status=sensor(o)
     local pose=Discharge.pose(o,now)
     for _,e in ipairs(fields) do
         local gap=pose and Discharge.gap(pose,e,0)
@@ -105,8 +108,8 @@ function S.observe(c,o,now,m,h)
         elseif horiz(q,p)<4.25 and (not q.y or not p.y or math.abs(q.y-p.y)<3.5) then
             local seen=0
             for _,e in ipairs(fields) do if math.abs(e.at-q.at)<.13 then seen=seen+1 end end
-            if seen==0 and not (o.ground_diag and o.ground_diag.last_ready
-                and now>=o.ground_diag.last_ready and now-o.ground_diag.last_ready<=1.40) then
+            if seen==0 and not (status and status.last_ready
+                and now>=status.last_ready and now-status.last_ready<=1.40) then
                 include({at=q.at,origin=q.source,source="timing",id=q.id,frame=q.frame})
             end
         end
@@ -136,7 +139,8 @@ function S.guard(c,o,now,h,delay,blocked)
         s.cover=nil
     end
     if not q then return end
-    if q.source=="timing" and o.ground_diag and o.ground_diag.spawn and not q.after_offset then return end
+    local status=sensor(o)
+    if q.source=="timing" and status and status.spawn and not q.after_offset then return end
     if q.source=="point" and o.ground_escape and o.ground_escape.clear and q.lead>.24 and not q.after_offset then return end
     local start=guard_time(o,h,delay)
     if not start or (o.drawn==false and math.abs(o.facing_bearing_deg or 180)>75 and not q.after_offset) then return end

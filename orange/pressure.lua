@@ -2,6 +2,7 @@ local Attention=require("orange.rey_target")
 -- Use observed chains to keep the next response available. Only
 -- physical clearance can hand a live attack window back to offense.
 local chains=require("orange.rey_chains")
+local Evidence=require("orange.policy.evidence")
 local P={}
 local function pilot(o)
     return o.quest_id==450 and o.target_legendary==2 and o.target_profile=="rey_dau"
@@ -16,11 +17,12 @@ local prepared={
     cRailgunShortRange="burst",cRailgun="shot",cBladeGlideFromGroundToGround="return_pass",
 }
 function P.observe(c,o,now,move)
+    o.chain_hint=nil
     o.rey_chain,o.pressure,o.early_draw,o.approach_prediction=nil,nil,nil,nil
     if not pilot(o) or not move or o.mounted then c.chain_state=nil;return end
     local s=c.chain_state
-    if not s or s.uid~=o.target_unique_index or now<s.at or now-s.at>.42 then
-        s={uid=o.target_unique_index,move=move}
+    if not s or s.uid~=o.target_unique_index or s.owner~=o.target_object_address or now<s.at or now-s.at>.42 then
+        s={uid=o.target_unique_index,owner=o.target_object_address,move=move}
         c.chain_state=s
     end
     if s.move~=move then s.prev,s.move=s.move,move end
@@ -28,13 +30,15 @@ function P.observe(c,o,now,move)
     local key=s.prev and s.prev.."/"..move
     local row=(key and chains[key]) or chains[move]
     local q=o.enemy_intent
-    if q and q.change_requested then
-        local live=(q.next_name or ""):match("^app%.Em0156_00Action[%.%+](c[%w_]+)$")
-        if not live or not q.sample_at or now-q.sample_at>.11 or now<q.sample_at then return end
+    if Evidence.changing(q) then
+        local live=Evidence.request(q,now)
+        if not live then return end
         o.rey_chain={next=live,kind=prepared[live],source="queued",previous=s.prev}
     elseif row and prepared[row.next] then
-        o.rey_chain={next=row.next,kind=prepared[row.next],matches=row.matches,total=row.total,
+        local hint={next=row.next,kind=prepared[row.next],matches=row.matches,total=row.total,sources=row.sources,
             source=key and chains[key] and "pair" or "move",previous=s.prev}
+        if Evidence.supported(row.matches,row.total,row.sources) then o.rey_chain=hint
+        else o.chain_hint=hint end
     end
 end
 

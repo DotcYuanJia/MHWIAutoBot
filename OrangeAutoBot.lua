@@ -5,6 +5,7 @@ local training = require("orange.training_sensor")
 local items = require("orange.items")
 local sensors = require("orange.sensors")
 local quest = require("orange.quest")
+local perf = require("orange.perf")
 local capture, capture_session, capture_seq
 local supply_at, supply_sample = 0, nil
 local last_quick_token, quick_receipt
@@ -62,6 +63,9 @@ local next_poll, next_tick, next_status, last_phase = 0, 0, 0, nil
 local command = {}
 local status = {phase = loaded and "idle" or "load_error", detail = loaded and "Ready" or tostring(implementation)}
 local boot = tostring(os.time()) .. "-" .. tostring(math.floor(os.clock() * 1000))
+-- Read only at startup. Copying new files cannot change a live run's identity.
+local ready, manifest=pcall(json.load_file,folder.."build.json")
+local build=ready and type(manifest)=="table" and manifest.schema==1 and manifest.build or nil
 local sequence = 0
 
 re.on_application_entry("UpdateBehavior", function()
@@ -82,6 +86,8 @@ re.on_application_entry("UpdateBehavior", function()
     local enabled = command.boot == boot and command.enabled == true
         and type(command.until_time) == "number" and command.until_time >= os.time()
         and not reframework:is_drawing_ui()
+    local measured=enabled and command.config and command.config.lean~=nil
+    perf.frame(measured and status.phase=="hunt" and command.session,now)
     if command.mode=="pad_probe" and enabled and type(command.session)=="string" and command.session:match("^%x+$") then
         close_capture()
         if now>=next_pad_probe then
@@ -132,7 +138,7 @@ re.on_application_entry("UpdateBehavior", function()
         close_capture()
     end
     if now < next_tick then return end
-    next_tick = now + 0.035
+    next_tick = now + (enabled and .035 or .14)
     if runtime then
         local ok, result = pcall(runtime.tick, now, enabled, command)
         if ok then
@@ -140,6 +146,15 @@ re.on_application_entry("UpdateBehavior", function()
         else
             status = {phase = "error", detail = tostring(result)}
             if enabled then runtime = nil end
+        end
+    end
+    if measured then
+        perf.tick((os.clock()-now)*1000)
+        local b=status.obs
+        if command.config.lean and status.phase=="travel" and b and b.mounted
+            and b.mount_navigating and (b.distance or 0)>115 and not status.intent and not status.item_request
+            and status.detail=="riding to target" and not b.item_pending and not b.sharpening then
+            next_tick=now+.085
         end
     end
     if now >= next_status or status.phase~=last_phase or status.intent or status.item_request or (status.obs and
@@ -151,11 +166,14 @@ re.on_application_entry("UpdateBehavior", function()
         next_status = now + (fast and .045 or enabled and .1 or .6)
         sequence = sequence + 1
         status.boot, status.sequence, status.session = boot, sequence, command.session
+        status.build=build
         last_phase=status.phase
         status.supports_restock = runtime ~= nil and runtime.supports_restock == true
         status.gamepad_protocol=runtime and 1 or nil
         status.quest_protocol = runtime and runtime.quest_protocol
-        json.dump_file(folder .. "status.json", status, -1)
+        status.perf=measured and perf.sample(now) or nil
+        perf.publish(folder.."status.json",status,measured and command.config.lean and
+            (status.phase=="hunt" or status.phase=="travel"))
     end
 end)
 

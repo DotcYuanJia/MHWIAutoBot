@@ -72,7 +72,6 @@ end
 -- recorded 727f67, eeec02, 95fea6 and 096685 clips. Retain a spatial
 -- allowance for torso lean, hit-stop and lateral tracking.
 local travel={
-    leap={0,.09,.16,.30,1.01,1.60,1.84},
     pierce={0,.14,.51,.74,1.09,1.37,1.85},
     strong={0,0,.06,.55,1.14,1.29,1.71},
     cut={0,.13,.44,.65,.71,.81,.81},
@@ -106,7 +105,7 @@ function D.commit(o,now,kind,buffer)
             end
         end
     end
-    local pad=kind=="leap" and .62 or .35
+    local pad=.35
     if source then
         o.strike_exposure={action=kind,id=source,margin=low,lead=contact,allow=low>pad}
     end

@@ -11,6 +11,7 @@ local Barrels = require("orange.barrels")
 local Wake = require("orange.wakeup")
 local OfflineNotice = require("orange.offline_notice")
 local Edge = require("orange.sharpness")
+local RideSupply = require("orange.ride_supply")
 local notice = {}
 local M = {supports_restock = true, quest_protocol = 1}
 local requested_operation, selector, goal
@@ -48,8 +49,15 @@ end
 
 local function state(phase, detail, intent)
     if barrel_selection and phase~="hunt" and phase~="travel" then cancel_barrel(phase) end
+    local recent=last_use
+    -- The controller drops supply on both hot phases. Keep it locally for
+    -- departure and results instead of serializing the whole pouch again.
+    local supply=supply_report
+    if phase=="hunt" or phase=="travel" then supply=nil end
+    if recent and policy and policy.config and policy.config.lean and observed_at and recent.at
+        and observed_at-recent.at>7 and (phase=="hunt" or phase=="travel") then recent=nil end
     return {phase=phase, detail=detail, intent=intent, obs=obs, outcome=outcome, camp=camp_note, quest=goal,
-        supply=supply_report, last_item=last_use, result_info=result_info,
+        supply=supply, last_item=recent, result_info=result_info,
         encounter=encounter, arrived_at=arrived_at, observed_at=observed_at, loot=loot_report}
 end
 
@@ -362,7 +370,7 @@ function M.tick(now, enabled, cmd)
                 return finish("blocked", "Drill requires Wounded Hollow")
             end
             goal = selected
-            loot, flash = Loot.new(goal), Flash.new(goal)
+            loot, flash = Loot.new(goal,cmd.config and cmd.config.input_backend), Flash.new(goal)
         elseif requested_operation ~= "restock" then
             return finish("blocked", "Unknown controller operation")
         end
@@ -426,12 +434,14 @@ function M.tick(now, enabled, cmd)
     end
     if now >= next_sample then
         next_sample = now + 0.035
-        obs = Sensors.sample(true, goal)
+        obs = Sensors.sample(true, goal, cmd.config and cmd.config.lean)
         observed_at = now
         loot:observe(obs)
         Hits.observe(obs)
         observe_barrels(now)
         verify_use(now)
+        if cmd.config and cmd.config.lean and obs.sleep_first_hit and obs.sleep_first_hit.at
+            and now-obs.sleep_first_hit.at>1.2 and not Wake.sleeping(obs) then obs.sleep_first_hit=nil end
     end
     if obs.loading then
         arrived_at, pursuing_at = nil, nil
@@ -577,6 +587,21 @@ function M.tick(now, enabled, cmd)
         obs.item_pending = pending_use ~= nil
         obs.pending_item_name = pending_use and pending_use.name
         local intent, detail = policy:step(obs, now)
+        local seed,key_,stage_=RideSupply.step(policy,obs,now,Items.cursor,intent,detail)
+        if seed then
+            local out=state("travel","Auto-route seed "..stage_,key_)
+            if stage_=="use" then
+                pending_use={name="might_seed",at=now,path="ride_selected",primary="use_selected",
+                    hp=obs.health,max_health=obs.max_health,mounted=true,position=obs.player_position,
+                    hunter_action=obs.hunter_action_name,count=obs.inventory.might_seed,timer=obs.buffs.seed}
+                policy:reserve_item(obs,"might_seed",now)
+                policy:item_dispatched("might_seed",now)
+                out.item_request={name="might_seed",at=now,path="ride_selected",accepted=true,
+                    primary="use_selected",mounted=true}
+            end
+            return out
+        end
+        if intent and intent.riding_seed then intent,detail=nil,"riding to target" end
         local selecting,key,stage=Edge.selection(policy,obs,now,Items.cursor,intent,detail)
         if selecting then
             local result=state("travel","Mounted whetstone "..(stage or "selection"),key)
@@ -601,6 +626,7 @@ function M.tick(now, enabled, cmd)
                 local motion=intent and not intent.side_item and
                     (intent.action=="approach" or intent.action=="turn" or intent.action=="strafe")
                 allowed=not pending_use and not policy.charge_until and not policy.offset_cast
+                    and not (obs.air_rail and obs.air_rail.control)
                     and not obs.wakeup and not obs.roar_frames_left and not policy.sharpen_select
                     and not policy.sharpening and not (obs.sneak_report and obs.sneak_report.handled)
                     and (motion or not intent and (detail=="riding to target" or detail=="defending"
@@ -642,6 +668,7 @@ function M.tick(now, enabled, cmd)
     sent_at = now
     camp_note = Q.depart(goal, requested_operation)
     opening_seed = goal.asset_id=="600100" and requested_operation=="hunt"
+        and not (cmd.config and cmd.config.input_backend=="gamepad")
         and not (cmd.config and cmd.config.items and cmd.config.items.might_seed==false)
     return state("departing", tostring(detail) .. " / " .. camp_note)
 end

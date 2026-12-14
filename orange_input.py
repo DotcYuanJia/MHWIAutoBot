@@ -34,10 +34,25 @@ _DIRECTION = {"left": ("a",), "right": ("d",), "back": ("s",), "forward": ("w",)
               "forward_left": ("w", "a"), "forward_right": ("w", "d"),
               "back_left": ("s", "a"), "back_right": ("s", "d")}
 _KEYS = {"mount": "tab", "restock": "tab", "dismount": "space", "approach": "w", "attack": "lmb",
+         "ride_weapon": "r", "ride_brace": "shift", "ride_knife": "rmb",
          "slinger_shot": "mmb", "sneak_attack": "f",
          "charge": "lmb", "sheathe": "shift", "confirm": "f", "back": "rmb",
          "guard": "r", "focus": "alt", "use_selected": "e", "map": "m", "world_map": "r",
          "secondary": "rmb", "mount_accelerate": "shift", "rescue_mount": "q"}
+
+
+_RIDE_ACTIONS = {"ride_weapon":"cBattleRideMove", "ride_brace":"cBattleRideDamageLow",
+                 "ride_knife":"cBattleRideStart"}
+
+
+def valid_ride_input(action, obs, phase):
+    if action not in _RIDE_ACTIONS:
+        return True
+    return (phase == "hunt" and isinstance(obs, dict) and obs.get("quest_id") == 450
+            and obs.get("target_profile") == "rey_dau" and obs.get("playing") is True
+            and obs.get("target_found") is True and obs.get("mounted") is False
+            and obs.get("hunter_motion_bank_id") == 16
+            and obs.get("hunter_action_name") == "app.PlayerCommonAction." + _RIDE_ACTIONS[action])
 
 
 def _number(value, default):
@@ -188,6 +203,9 @@ class Executor(GameWindow):
             self.release()
             return False
         action = intent.get("action", intent.get("kind"))
+        if not isinstance(action, str) or not valid_ride_input(action, obs, phase):
+            self.release()
+            return False
         if action == "next_item":
             self.release()
             event = _Input()
@@ -206,8 +224,6 @@ class Executor(GameWindow):
             return self.foreground() and self._turn(degrees)
         if action == "offset":
             keys = ("lmb", "rmb")
-        elif action=="secondary" and intent.get("leap") is True:
-            keys=("w","rmb") if intent.get("forward") is True else ("rmb",)
         elif action == "focus_strike":
             keys = ("shift",) if intent.get("focus_active") is True else ("alt", "shift")
         elif action == "tackle":

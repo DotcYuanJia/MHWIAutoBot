@@ -329,7 +329,6 @@ class TrialSession:
             return (name,f,action,duration,kw)
         trials=[
             ("charge-tackle-guard",[charge,tackle,key("cTackle",46,"guard",.54)]),
-            ("charge-tackle-leap",[charge,tackle,key("cTackle",31,"secondary",.12,leap=True)]),
             ("roll-front-tackle",[key("cIdle|cIdleTurn",0,"dodge",direction="forward"),key(roll,17,"attack")]),
             ("roll-left-tackle",[key("cIdle|cIdleTurn",0,"dodge",direction="left"),key(roll,19,"attack")]),
             ("roll-right-guard",[key("cIdle|cIdleTurn",0,"dodge",direction="right"),key(roll,13,"guard",.70)]),

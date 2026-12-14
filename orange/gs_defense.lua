@@ -77,6 +77,8 @@ function GS.roll_exit(o,h,move,intent)
     local gap=o.rey_recovery_frames or 0
     local can_chase=gap>=delay+12 or o.in_combat==false or move=="cGlide"
         or move=="cSearchFly" or move=="cSmellSearchMaxFly" or move=="cSmellSearchMinFly"
+        or intent.close_route=="roll_stow" and o.approach_cost and o.approach_cost.choice=="roll_stow"
+            and (o.approach_cost.window or 0)*60>=delay+11 and not (o.storm or o.ground_escape or o.beam_events)
         or (o.distance or 0)>=42
     local safe=not danger and can_chase and f>=w[1] and f<=w[3]
     o.roll_sheathe={from=h,frame=f,pre=w[1],start=w[2],dodge_in=delay,

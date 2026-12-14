@@ -9,16 +9,28 @@ local function sample()
         facing_bearing_deg=118,bearing_deg=20,head_age=.04,move_action_enabled=false,
         aim_candidates={{kind="head",distance=1.98,bearing_deg=16,height=1.17,age=.04},
             {kind="left_foot",distance=1.69,bearing_deg=13,height=.1,age=.08}},
-        gs_tracks={slot=0,slots=3,leap={pre=true,open=true,source="bits"}},
+        gs_tracks={slot=0,slots=3},
         gs_flags={tackle_category=2,tackle_index=17},hunter_motion_bank_id=20,hunter_motion_id=217,
         hunter_action_frame=72,exchange={frames=101,stage="roar"}}
     return c,o
 end
+do
+    local c,o=sample()
+    c.hunter_move="cAimWalk"
+    o.hunter_motion_id,o.move_action_enabled,o.facing_bearing_deg=2,true,-16.3
+    o.motion_bank_id,o.motion_id,o.action_frame=2,87,90
+    o.body_attack_distance,o.body_attack_at=4.72,9.98
+    local q={at=9.98,uid=4,source="active",state="uncertain",complete=true,total=16,tracks=16,
+        activation=27,danger_activation=27,danger_set=2,angle=-56.6,lower=.02,gap=4.38,closing_speed=11.34}
+    local function press()return D.frontal(c,o,10,"cAimWalk","cSlashRightDouble",q,.07)end
+    for key,value in pairs({tracks=14,angle=86,lower=.6,at=9.73,closing_speed=3,danger_activation=28})do
+        local old=q[key];q[key]=value;assert(not press(),key);q[key]=old
+    end
+    assert(press().action=="guard" and o.duel.crossing_gap==.02)
+end
 local c,o=sample()
 assert(D.point(c,o).kind=="head")
-local i=D.after_tackle(c,o,2.4,"cTackle","cRoar")
-assert(i.action=="secondary" and i.leap and o.duel.choice=="shoulder_leap")
-assert(not D.after_tackle(c,o,2.5,"cTackle","cRoar"))
+local i={action="attack"}
 assert(D.guide(c,o,2.4,i).track_blade)
 c,o=sample()
 local aim=D.guide(c,o,2.2)
@@ -27,15 +39,9 @@ for _,a in ipairs({"guard","dodge","use_selected","sprint","mount","sheathe"}) d
     local key=D.guide(c,o,2.41,{action=a})
     assert(key.action==a and not key.track_blade)
 end
-for k,v in pairs({aim_candidate_uid=9,mounted=true,damage_action=true,drawn=false,prone=true,
-    target_profile="rathalos",quest_id=473,weapon_type=3,body_attack_shapes=1,ground_escape={},storm={}}) do
-    local a,q=sample()
-    q[k]=v
-    assert(not D.after_tackle(a,q,2.5,"cTackle","cRoar"),k)
-end
 c,o=sample()
 c.config.input_backend="keyboard"
-assert(not D.guide(c,o,3) and not D.after_tackle(c,o,3,"cTackle","cRoar"))
+assert(not D.guide(c,o,3))
 c,o=sample()
 o.hunter_motion_id,o.hunter_action_frame,o.guard_active,o.just_guard_action=129,49,true,true
 o.exchange={frames=86,stage="roar",riposte=true,start=24}
@@ -53,9 +59,9 @@ o.motion_bank_id,o.motion_id,o.action_frame=50,170,52
 assert(D.advance(c,o,2.1,"cToRailgunFly").sprint)
 o.action_frame=90
 assert(not D.advance(c,o,2.3,"cToRailgunFly"))
-do
+for _,source in ipairs({"cPenetrateSlashHighHitWeakGround","cPenetrateSlashHighHitFinish"}) do
     local c,o=sample()
-    c.hunter_move="cPenetrateSlashHighHitWeakGround"
+    c.hunter_move=source
     o.motion_bank_id,o.motion_id,o.action_frame=3,79,2
     o.hunter_motion_id,o.hunter_action_frame=537,89
     o.exchange={stage="stagger",frames=281}
@@ -66,6 +72,10 @@ do
     o.storm={lead=.2}
     assert(not D.critical(c,o,2.4,c.hunter_move,"cDamageCriticalHit"))
     o.storm=nil
+    o.enemy_intent={change_trigger=true,change_requested=false}
+    local _,why=D.critical(c,o,2.4,c.hunter_move,"cDamageCriticalHit")
+    assert(why=="wait for native critical charge buffer" and not c.charge_until)
+    o.enemy_intent=nil
     assert(D.critical(c,o,2.4,c.hunter_move,"cDamageCriticalHit").critical_spirit)
     assert(c.charge_action=="cSpiritCharge" and c.ordinary_charge.critical)
     assert(not D.critical(c,o,2.5,c.hunter_move,"cDamageCriticalHit"))

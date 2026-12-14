@@ -50,6 +50,17 @@ function R.rise(c,o,t,h,m)
         or (o.stamina_ratio or 0)<.25 then return end
     local eta=delay/60
     local burst=short_impact(o,m)
+    -- 1c9c96 L4898. The wall was behind the hunter. The guard bit
+    -- opened before the movement bit. One strafe started a wall climb.
+    local rising_burst=not burst and not o.rail_point and c.config and c.config.input_backend=="gamepad"
+        and m=="cRailgunShortRange" and o.motion_bank_id==2 and (o.motion_id==363 or o.motion_id==364)
+        and o.action_frame and (h=="cDownFaceUpStandUp" or h=="cDownFaceDownStandUp")
+        and bit.open and f>=w[2] and (o.distance or 99)<11 and o.targeting_player==true
+        and (o.enemy_target_age or 1)<.18 and (o.head_age or 1)<.16 and (o.head_axis_along or 0)>2
+        and (o.head_axis_offset or 99)<5.6 and math.abs(o.facing_bearing_deg or 0)>95
+        and not (o.storm or o.ground_escape or o.body_attack_read_error or o.guard_active)
+        and (o.body_attack_shapes or 0)==0 and (o.health or 0)>32
+    if rising_burst then burst=(71-o.action_frame)/((o.rey_tempo or {}).rate or 63) end
     if burst and c.burst_guard and c.burst_sent and t<c.burst_guard and
         (o.guard_active or t-c.burst_sent<.2 or bit.open and t-c.burst_sent<.32) then
         return nil,"carry guard through landing"
@@ -57,7 +68,7 @@ function R.rise(c,o,t,h,m)
     if (c.rise_hold or 0)>t and (o.guard_active or t-(c.rise_sent or 0)<.24) then
         return nil,"reserve buffered wake guard"
     end
-    if burst and burst>=eta-.018 and burst<=eta+.28 and (o.stamina_ratio or 0)>=.51 then
+    if burst and burst>=eta-.018 and burst<=eta+(rising_burst and .44 or .28) and (o.stamina_ratio or 0)>=.51 then
         -- Requests 13/14 guard in all directions. The turn is often
         -- still locked. Cover both shots, not just the warning sphere.
         local hold=burst+.55
@@ -90,7 +101,7 @@ function R.rise(c,o,t,h,m)
             local wait=math.max(3,win[2]-f+2)/60
             if left>=wait-.02 and left<=wait+.104 then
                 local dirs={"forward","forward_right","right","back_right","back","back_left","left","forward_left"}
-                local dir=q.roll and q.roll.sector and dirs[q.roll.sector+1] or c.side
+                local dir=Hit.route(q,"roll") and q.roll.sector and dirs[q.roll.sector+1] or c.side
                 c.next_evade=t+.46
                 o.gs_route="roll_rising"
                 return c:emit(t,.11,"dodge","roll on get-up cancel",{direction=dir,duration=.14})
@@ -110,7 +121,7 @@ function R.running_guard(c,o,t,h,m,q)
     if q and q.source=="active" and q.entry and q.entry>=.063 and q.entry<=.285
         and q.tracks==q.total and not q.flank and math.abs(q.impact_angle or q.angle or 180)<=53
         and (q.danger_set==0 or q.danger_set==7 or q.danger_set==1 or q.danger_set==2 or q.danger_set==6)
-        and not (q.walk and q.walk.clear) then
+        and not (Hit.route(q,"walk") and q.walk.clear) then
         if q.entry>.185 and (q.gap or 0)>2.5 and not q.overlap then
             return nil,"track incoming body before running guard"
         end
@@ -196,13 +207,13 @@ function R.slam(c,o,t,h,m,q)
         and not (q and (q.source=="active" or q.entry and q.entry<=.127)) then
         c.slam_wait={at=t,uid=o.target_unique_index,owner=o.target_object_address,id=i-14}
         local cam=world_angle()
-        if cam and q and q.roll and q.roll.sector and (q.roll.margin or -1)>.12 and q.from==i then
+        if cam and q and Hit.route(q,"roll") and q.roll.sector and (q.roll.margin or -1)>.12 and q.from==i then
             c.slam_wait.angle=cam+q.roll.sector*45
         end
         o.exchange.delay="passing_wing"
         return "wait"
     end
-    if q and q.danger_set==9 and q.roll and q.roll.sector and q.tracks==q.total and q.total==24
+    if q and q.danger_set==9 and Hit.route(q,"roll") and q.roll.sector and q.tracks==q.total and q.total==24
         and (q.source=="active" or q.source=="joints" and q.from==i) then
         o.exchange.slam_source=q.source
         return "sector",q.roll.sector

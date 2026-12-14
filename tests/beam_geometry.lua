@@ -54,7 +54,7 @@ D.add(w,D.types[2479762280],pos(10,5.05,-1),10,"spawn")
 o.mounted,o.target_unique_index,o.facing_bearing_deg=false,3,0
 D.sample(w,o,10.04)
 assert(o.ground_events[1].uncertain_y and D.gap(o.hurt_pose,o.ground_events[1],0)<0)
-assert(not D.commit(o,10.04,"leap",.20))
+assert(not D.commit(o,10.04,"pierce",.20))
 D.add(w,D.types[3854843489],pos(10,0,-1),11,"setup")
 assert(#w.points==1 and w.points[1].id==28 and not w.points[1].uncertain_y)
 assert(math.abs(w.child_match.dy+5.05)<.0001)

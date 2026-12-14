@@ -112,9 +112,8 @@ end
 
 -- The AABB of the linearly swept attack shape versus all accessible
 -- hunter poses within the current horizon. A false positive is harmless.
-local function bounds(s,a,b)
+local function bounds(s,a,b,q)
     local v=s.v or G.zero
-    local q={}
     for i=1,3 do
         local x,y=s[i]+a*v[i],s[i+3]+a*v[i+3]
         local u,w=s[i]+b*v[i],s[i+3]+b*v[i+3]
@@ -127,16 +126,20 @@ local function bounds(s,a,b)
     return q
 end
 local function outside(h,q,reach)
-    local sep=0
+    local r=h[7]
     for i=1,3 do
-        sep=max(sep,min(h[i],h[i+3])-h[7]-q[i+3],q[i]-h[7]-max(h[i],h[i+3]))
+        if min(h[i],h[i+3])-r-q[i+3]>reach or q[i]-r-max(h[i],h[i+3])>reach then
+            return true
+        end
     end
-    return sep>reach,sep-reach
+    return false
 end
-local function candidates(f,a,b,speed,volumes)
-    local list={}
-    for _,s in ipairs(volumes or f.shapes) do
-        local q=bounds(s,s.a or a,s.b or b)
+local function candidates(f,a,b,speed,volumes,count)
+    local list,q={},{}
+    local src=volumes or f.shapes
+    for index=1,count or #src do
+        local s=src[index]
+        bounds(s,s.a or a,s.b or b,q)
         local reach=speed*(s.b or b)
         for j,h in ipairs(f.hunter) do
             if not h.disabled then
@@ -195,13 +198,14 @@ end
 local function metric(d)
     if d and d<999 then return d end
 end
-local function steer(list,obs,f,result,a,b,lag,drift,prefix,now,age,speed,label)
+local function steer(list,obs,f,result,a,b,lag,drift,prefix,now,age,speed,label,lean)
     local p,t=obs.player_position,obs.target_position
     if not (p and t and obs.bearing_deg and t.x and t.z and b>lag) then return end
     local yaw=math.atan(t.z-p.z,t.x-p.x)
     local cam=yaw-math.rad(obs.bearing_deg)
     local best,score,margin,clears
-    local routes={}
+    local routes
+    if not lean then routes={} end
     for k=0,7 do
         local angle=cam+k*math.pi/4
         local x,z=speed*math.cos(angle),speed*math.sin(angle)
@@ -220,20 +224,43 @@ local function steer(list,obs,f,result,a,b,lag,drift,prefix,now,age,speed,label)
             score_gap=(min(q.gap,hazard)+score_gap)*.5+q.possible*2.5
         end
         local value=score_gap+.14*math.cos(angle-yaw)+(walk_clear and 2 or 0)
-        routes[k+1]={min(9,q.gap),min(9,low),q.entry or -1,q.possible or -1}
+        if routes then routes[k+1]={min(9,q.gap),min(9,low),q.entry or -1,q.possible or -1} end
         if not score or value>score then best,score,margin,clears=k,value,low,walk_clear end
     end
     result[label]={sector=best,clear=clears,margin=metric(margin),speed=speed,routes=routes}
 end
 
-function F.predict(f,o,now,hint)
+-- A game tick has one assigned monster. Keep the current frame only,
+-- outside the JSON payload. Primary collision results remain eager.
+local job
+local segments={left={},right={},pieces={}}
+function F.reset() job=nil end
+function F.route(q,label)
+    if not q then return end
+    if q[label] then return q[label] end
+    local j=job
+    if not j or j.result~=q or not j[label] then return end
+    local speed=j[label]
+    j[label]=nil
+    steer(j.list,j.obs,j.frame,q,j.a,j.b,j.lag,j.drift,j.prefix,j.now,q.age,speed,label,true)
+    return q[label]
+end
+
+function F.predict(f,o,now,hint,lean)
+    job=nil
     if not f.hunter or not f.shapes or #f.shapes==0 then return end
     local age=now-f.at
     if age<0 or age>.10 then return end
     local q={at=f.at,age=age,source=f.preview and "joints" or "active",tracks=f.tracks,continuous=f.continuous,
         total=#f.shapes,gap=f.gap,part=f.part,uid=o.target_unique_index,complete=false,
         swept=f.cross,possible_cross=f.possible_cross}
-    o.hit_volumes,o.hit_forecast=pack(f),q
+    o.hit_forecast=q
+    if lean then
+        o.hit_volumes=nil
+        o.hurt_pose=o.hurt_pose or F.pose(f)
+    else
+        o.hit_volumes=pack(f)
+    end
     if f.preview then q.from=f.preview.from;q.destination=f.preview.id end
     if not f.gap then q.state="disabled";return q end
     local s=f.closest
@@ -251,14 +278,14 @@ function F.predict(f,o,now,hint)
     local motion=Motion.solve(f,o,now)
     local direct_risk
     if motion and motion.limit>a+.015 then
-        local pieces=Motion.segments(f,motion,a,b)
+        local pieces,num=Motion.segments(f,motion,a,b,lean and segments or nil)
         local baseline=evaluate(list,G.zero,a,b)
         if speed>.05 then
             local moving=evaluate(list,drift,a,b)
             if (moving.possible or 1)<(baseline.possible or 1) then baseline=moving end
         end
         direct_risk=baseline.possible
-        local use=candidates(f,a,b,max(7.8,speed),pieces)
+        local use=candidates(f,a,b,max(7.8,speed),pieces,num)
         q.motion={id=motion.id,phase=motion.phase,error=motion.error,high=motion.high,
             scale=motion.scale,weak=motion.weak,limit=motion.limit,linear_eta=direct_risk and max(0,direct_risk-age)}
         -- On an uncertain registration, and beyond the available native
@@ -328,8 +355,14 @@ function F.predict(f,o,now,hint)
         or o.motion_bank_id==2 and (o.motion_id==301 or o.motion_id==302))
     if #list>(motion and 72 or slam and 48 or 32) then q.route_limited=true;return q end
     if #list>0 or safe then
-        steer(list,o,f,q,a,b,lag,drift,prefix,now,age,walk_speed,"walk")
-        if q.eta or f.preview then steer(list,o,f,q,a,b,lag,drift,prefix,now,age,o.drawn and 5.1 or 7.25,"roll") end
+        local roll_speed=(q.eta or f.preview) and (o.drawn and 5.1 or 7.25)
+        if lean then
+            job={result=q,list=list,obs=o,frame=f,a=a,b=b,lag=lag,drift=drift,prefix=prefix,
+                now=now,walk=walk_speed,roll=roll_speed}
+        else
+            steer(list,o,f,q,a,b,lag,drift,prefix,now,age,walk_speed,"walk")
+            if roll_speed then steer(list,o,f,q,a,b,lag,drift,prefix,now,age,roll_speed,"roll") end
+        end
     end
     if safe then
         -- Also check a potential short forward step into the opening.

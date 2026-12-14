@@ -87,13 +87,13 @@ end
 
 -- Return coordinates in the same slot order, including the additional
 -- right wing segment. All predictions are offsets from the measured pose.
-function M.project(f,m,t)
+function M.project(f,m,t,store)
     local b=m.binding
     local a,z,u=interpolate(b.path,m.phase+t*m.rate)
-    local out={}
+    local out=store or {}
     for i,s in ipairs(f.shapes) do
         local k=m.indices[i]*6
-        local p,d=m.pts[i],{}
+        local p,d=m.pts[i],out[i] or {}
         for j=1,4,3 do
             local dx=b.sign*mix(a,z,u,k+j)-p[j]
             local dy=mix(a,z,u,k+j+1)-p[j+1]
@@ -107,28 +107,35 @@ function M.project(f,m,t)
     return out
 end
 
-function M.segments(f,m,a,b)
+function M.segments(f,m,a,b,scratch)
     b=min(b,m.limit)
     if a>=b then return end
-    local pieces={}
+    -- Only the current segment's endpoints and the next ones are needed.
+    -- Replay callers without a scratch buffer still own their return value.
+    local pieces=scratch and scratch.pieces or {}
+    local used=0
     local n=math.ceil((b-a)/.053)
     local first=a
-    local points=a>0 and M.project(f,m,a) or f.shapes
+    local points=a>0 and M.project(f,m,a,scratch and scratch.left) or f.shapes
     for k=1,n do
         local last=a+k*(b-a)/n
-        local next_points=M.project(f,m,last)
-        for i,p in ipairs(points) do
-            local s,v={},{ }
+        local buffer=scratch and (points==scratch.left and scratch.right or scratch.left)
+        local next_points=M.project(f,m,last,buffer)
+        for i=1,#f.shapes do
+            used=used+1
+            local p=points[i]
+            local s=pieces[used]
+            if not s then s={v={}};pieces[used]=s end
+            local v=s.v
             for j=1,6 do
                 v[j]=(next_points[i][j]-p[j])/(last-first)
                 s[j]=p[j]-first*v[j]
             end
             local original=f.shapes[i]
-            s[7],s.v,s.original,s.a,s.b=original[7],v,original,first,last
-            pieces[#pieces+1]=s
+            s[7],s.original,s.a,s.b=original[7],original,first,last
         end
         points,first=next_points,last
     end
-    return pieces
+    return pieces,used
 end
 return M

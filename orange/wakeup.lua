@@ -2,6 +2,7 @@
 -- The tail is often the closest part during sleep. All distances here are
 -- horizontal distances from the live Head joint, never from the nearest part.
 local Wake = {}
+local WakeLine = require("orange.wake_line")
 Wake.__index = Wake
 local function short(name) return (name or ""):match("([%w_]+)$") end
 local function wrap(a) return (a+180)%360-180 end
@@ -27,6 +28,16 @@ end
 function Wake.sleeping(o)
     local name = short(o.action_name)
     return name=="cDamageSleep" or name=="cToDamageSleepFallDown" or nest(o)
+end
+function Wake.dismount(o,a)
+    -- be0595 L11984. Auto-route had halted 16.7 m from the root. The
+    -- sleeping target kept regenerating while waiting for a 13 m stop.
+    return a=="cPorterRideIdle" and o.mounted==true and not o.item_pending
+        and o.move_action_enabled==true and o.target_found and o.target_unique_index
+        and o.quest_id==450 and o.target_id==23 and o.target_legendary==2 and o.target_anatomy=="rey_dau"
+        and o.weapon_type==0 and o.sleep_self==true and short(o.action_name)=="cSleep"
+        and o.motion_bank_id==4 and o.motion_id==41 and (o.distance or 99)<=18.5
+        and point(o.head_position) and (o.head_age or 1)<=.17 and math.abs(o.head_height or 99)<=5.5
 end
 function Wake.new(config)
     return setmetatable({items=(config or {}).items or {},pad=config and config.input_backend=="gamepad"},Wake)
@@ -127,7 +138,7 @@ function Wake.pad_spacing(r,o)
     -- 7d5a01 L1116 s: a low horn projected 1.27 m forward and was
     -- almost on the blade centreline. Do not change the successful
     -- low approach where the near horn was 0.40 m off the line.
-    if o.head_height<-.87 and near>1.10 and cross<.26 then rise=math.max(rise,.53) end
+    if o.head_height<-.87 and near>1.10 and cross<.26 then rise=math.max(rise,.74) end
     local margin=math.min(.83,rise+math.max(0,near-1.2)*.18)
     if margin>.09 then
         r.spacing,r.horn_projection,r.slope_height,r.horn_lateral=START+margin,near,o.head_height,cross
@@ -143,7 +154,47 @@ local function drop_clear(r,o,hx,hz,d)
     local z=-hz+1.25*(hz*math.cos(a)+hx*math.sin(a))/d
     local along=x*r.ax+z*r.az
     r.predicted_drop=along
-    return along<=.28 and length(x,z)<=2.10
+    local radius=length(x,z)
+    return along<=.28 and radius<=2.10,along,radius
+end
+
+-- ca85c7 L4276..4377: a passable drop 0.8 m from Head was blocked by
+-- oscillating around an exact walk waypoint for ten seconds. Accept a
+-- wider stance only if the actual projected drop is on the far side.
+local function settled_drop(r,o,now,hx,hz,d,error)
+    if o.quest_id~=450 or o.target_id~=23 or o.target_legendary~=2 or o.motion_id~=41
+        or d>2.05 or d<.8 or error>1.14 or (o.head_age or 1)>.16 or o.barrel_can_place~=true
+        or not o.head_facing_bearing_deg or o.head_height< -1 or o.head_height>3 then return false end
+    local clear,along,radius=drop_clear(r,o,hx,hz,d)
+    if not clear then return false end
+    if along<=.06 and radius<=1.55 and d<=2.00 then
+        r.settle_until=now+.64
+        return true
+    end
+    return r.settle_until and now<r.settle_until and radius<1.86
+end
+
+-- A loss of target HP does not by itself imply a wake. At ca85c7 L2132
+-- an uncredited 300 was followed by a further 1.4 s of sleeping 4/41.
+-- Stop placement and recheck the real loop before committing any input.
+local function recheck_sleep(r,o,t)
+    if r.started or r.nest or o.quest_id~=450 or o.target_id~=23 or o.target_legendary~=2
+        or o.motion_bank_id~=4 or o.motion_id~=41 or o.sleep_active~=true or not o.target_found
+        or not o.hit_tracking or not r.baseline or o.hit_count~=r.baseline
+        or not o.target_hp or o.target_hp<=0 or not r.hp then return false end
+    local q=r.uncredited
+    if not q then
+        q={at=t,hp=o.target_hp,loss=r.hp-o.target_hp}
+        r.uncredited=q
+    end
+    if q.resumed or t-q.at>.65 or math.abs(o.target_hp-q.hp)>.1 then return false end
+    if t-q.at<.27 then return true end
+    q.resumed=t
+    r.hp=q.hp
+    if r.request and not r.request.barrel_input_at then
+        r.request,r.skip,r.stage=nil,"uncredited damage while selecting","space"
+    end
+    return true
 end
 
 -- Choose a line from outside the head. Reject a barrel on the near
@@ -238,26 +289,172 @@ local function alternate_line(r,o)
         end
         if safe then
             r.ax,r.az,r.alternate,r.steep_at=x,z,true,nil
+            -- The second stance is a new blade line. Do not inherit the
+            -- first slope's rejected pivot or its near-horn allowance.
+            r.pivot,r.pivot_checked,r.straight_spacing,r.final_check=nil,nil,nil,nil
+            r.spacing,r.slope_height,r.horn_projection,r.horn_lateral=nil,nil,nil,nil
             r.line={ax=x,az=z,angle=math.deg(math.atan(r.base_x*z-r.base_z*x,r.base_x*x+r.base_z*z)),
                 blocked=false,adjusted=true}
             return true
         end
     end
 end
+-- Score a diagonal blade line, leaving the camera on the sleeping head.
+-- The first three contacts must avoid both horns and the placed barrels.
+-- A new camera target is latched only after the small 248 hit has ended.
+local PIVOT_RANGE=8.02
+function Wake.flank(r,o,ux,uz,actual_range)
+    local h=o.head_position
+    if r.retry or r.alternate and not (r.line and r.line.adjusted) or not h
+        or not o.head_height or o.head_height< -1.46
+        or o.head_height>1.72 or o.quest_id~=450 or o.target_id~=23 or o.target_legendary~=2
+        or not o.target_found or o.motion_bank_id~=4 or o.motion_id~=41
+        or (o.head_age or 1)>.16 or not point(o.target_position) then return end
+    -- be0595 L5957..58. A -30 degree draw from 8.63 m still caught
+    -- R_Horn1 with a lateral separation of 4.2 m. Bound the swept blade
+    -- and the joint together. This is not the radius of a single horn.
+    local points={{x=0,z=0,r=4.93},{x=o.target_position.x-h.x,z=o.target_position.z-h.z,r=4.10}}
+    local horns=0
+    for _,q in ipairs(o.horn_points or {}) do
+        if (q.name=="L_Horn1" or q.name=="R_Horn1") and point(q.pos) then
+            points[#points+1]={x=q.pos.x-h.x,z=q.pos.z-h.z,r=4.56}
+            horns=horns+1
+        end
+    end
+    if horns<2 then return end
+    -- 32add4 L5740: after changing sides on a slope, a wing claw was
+    -- the first contact. Keep the nearer wing out of the diagonal arc.
+    local outset=actual_range or PIVOT_RANGE-.19
+    local function wing(x,z)
+        if length(x+ux*outset,z+uz*outset)<=10.15 then
+            points[#points+1]={x=x,z=z,r=2.85}
+        end
+    end
+    for _,q in ipairs(o.sleep_wings or {}) do
+        if point(q.a) and point(q.b) then
+            local n=math.max(1,math.min(16,math.ceil(length(q.b.x-q.a.x,q.b.z-q.a.z)/.7)))
+            for k=0,n do
+                wing(q.a.x+(q.b.x-q.a.x)*k/n-h.x,q.a.z+(q.b.z-q.a.z)*k/n-h.z)
+            end
+        end
+    end
+    if o.aim_candidate_uid==o.target_unique_index and point(o.player_position) and o.head_bearing_deg then
+        local hx,hz=h.x-o.player_position.x,h.z-o.player_position.z
+        local camera=math.atan(hz,hx)-math.rad(o.head_bearing_deg)
+        for _,v in ipairs(o.aim_candidates or {}) do
+            if (v.kind=="left_wing" or v.kind=="right_wing") and v.bearing_deg and v.height
+                and v.distance and (v.age or 1)<=.18 and math.abs(v.height)<=3.6 then
+                local a=camera+math.rad(v.bearing_deg)
+                local d=math.sqrt(math.max(0,v.distance^2-v.height^2))
+                wing(d*math.cos(a)-hx,d*math.sin(a)-hz)
+            end
+        end
+    end
+    local barrels=0
+    for _,b in ipairs(o.barrel_entities or {}) do
+        if point(b.position) then
+            points[#points+1]={x=b.position.x-h.x,z=b.position.z-h.z,r=2.90}
+            barrels=barrels+1
+        end
+    end
+    if barrels<(r.confirmed or 0) then return end
+    local best
+    for _,degrees in ipairs({56,-56,62,-62,68,-68,74,-74}) do
+        local a=math.rad(degrees)
+        local x,z=ux*math.cos(a)-uz*math.sin(a),ux*math.sin(a)+uz*math.cos(a)
+        local gap=99
+        for _,q in ipairs(points) do
+            local dx,dz=q.x+ux*outset,q.z+uz*outset
+            local along=math.min(9.6,math.max(0,dx*x+dz*z))
+            gap=math.min(gap,length(dx-along*x,dz-along*z)-q.r)
+        end
+        -- f44 is about 1.2 m into 248. The remaining translation after
+        -- turning is about 2.1 m. Favor a final range near 5.5 m (ca85c7).
+        local radius=length(outset-1.2*math.cos(a),1.2*math.sin(a))
+        local finish=radius-2.1
+        local value=math.min(1.66,gap)-math.abs(degrees)*.018-math.abs(finish-5.46)*.40
+        if gap>.80 and (not best or value>best.value) then
+            best={angle=degrees,margin=gap,value=value,final_range=finish}
+        end
+    end
+    return best
+end
+
+-- In 32add4 the final blade was looking within 2.5 degrees of the
+-- centre, but the first contact was part 1 instead of head part 0.
+-- Use the nearer horn when the centreline would pass beside it.
+local function horn_yaw(r,o)
+    local p,h=o.player_position,o.head_position
+    if not point(p) or not point(h) or (o.head_age or 1)>.145
+        or (r.confirmed or 0)>#(o.barrel_entities or {}) then return 0 end
+    local x,z=h.x-p.x,h.z-p.z
+    local d=length(x,z)
+    if d<3.6 or d>9.8 then return 0 end
+    local ux,uz=x/d,z/d
+    local best,delta
+    for _,q in ipairs(o.horn_points or {}) do
+        if point(q.pos) and (q.name=="L_Horn1" or q.name=="R_Horn1") then
+            local dx,dz=q.pos.x-h.x,q.pos.z-h.z
+            local near,side=-(dx*ux+dz*uz),ux*dz-uz*dx
+            if near>=.34 and near<2.75 and math.abs(side)>=.63 and math.abs(side)<=1.86
+                and (not r.pivot.horn or q.name==r.pivot.horn)
+                and (not best or near>best.near) then
+                best={near=near,name=q.name,side=side}
+                delta=math.atan(.78*side,d-near*.78)
+            end
+        end
+    end
+    if not best then return 0 end
+    local a=math.max(-.21,math.min(.21,delta))
+    local ax,az=ux*math.cos(a)-uz*math.sin(a),uz*math.cos(a)+ux*math.sin(a)
+    for _,v in ipairs(o.barrel_entities or {}) do
+        if not point(v.position) then return 0 end
+        local xx,zz=v.position.x-p.x,v.position.z-p.z
+        if xx*ax+zz*az<d-.78*best.near+.38 and math.abs(xx*az-zz*ax)<1.85 then return 0 end
+    end
+    r.pivot.horn=best.name
+    return math.deg(a)
+end
+
+local function return_to_head(r,o,t,a,f)
+    local plan=r.pivot
+    if not plan or o.hunter_motion_bank_id~=20 or o.hunter_motion_id~=248 or f<0 or f>106
+        or not o.drawn or not o.head_bearing_deg or not o.head_facing_bearing_deg
+        or (o.head_age or 1)>.18 or o.slinger_aim_active or not o.hit_tracking
+        or r.baseline~=o.hit_count or o.target_unique_index~=r.uid then return end
+    if f<44 then
+        plan.light_angle=o.head_facing_bearing_deg
+        plan.light_yaw=o.head_bearing_deg
+        return
+    end
+    plan.heavy_angle=o.head_facing_bearing_deg
+    if f>=97 or f<(plan.frame or 0) or t<(plan.next or 0) then return end
+    plan.bias=horn_yaw(r,o)
+    local yaw=wrap(o.head_bearing_deg+plan.bias)
+    if math.abs(yaw)>108 then return end
+    plan.frame,plan.next=f,t+.051
+    plan.start=plan.start or f
+    plan.orders=(plan.orders or 0)+1
+    local steer=math.abs(yaw)<1.8 and 0 or math.max(-32,math.min(32,yaw*.78))
+    return {action="blade_aim",track_blade=true,blade_yaw=steer,wake_turn=true},"sleep: turn heavy strike to head"
+end
+
 local function chain(r,o,now,a)
     local f,clip=o.hunter_action_frame or -1,o.hunter_motion_id
     if now-r.started>10 then return finish(r,"combo timeout") end
     if a=="cSpiritVerticalSlash2" or a=="cSpiritVerticalSlash" then
         r.holding=nil
         r.stage=a=="cSpiritVerticalSlash2" and "heavy" or "light"
+        local aim,note=return_to_head(r,o,now,a,f)
+        if note then return aim,note end
         if f>=150 then
             -- A clean whiff can leave another full cycle. Retry once from
             -- slightly nearer only with uninterrupted sleep and hit tracking.
             if not r.retry and (o.sleep_active==true or nest(o)) and o.hit_tracking==true
                 and r.baseline and o.hit_count==r.baseline and o.target_hp==r.hp
                 and now-r.stable<17 and a=="cSpiritVerticalSlash2" then
-                r.retry,r.first_draw,r.spacing=true,r.draw_distance,8.35
-                r.started,r.charging,r.level=nil,nil,nil
+                r.retry,r.first_draw,r.spacing=true,r.draw_distance,r.pivot and math.max(9.68,r.straight_spacing or 0) or 8.35
+                r.started,r.charging,r.level,r.pivot=nil,nil,nil,nil
                 r.stage="space"
                 return order(r,now,.3,"sheathe",{duration=.22})
             end
@@ -324,7 +521,9 @@ function Wake:step(o,now,a)
         if r.baseline and o.hit_count and o.hit_count>r.baseline then
             return finish(r,"hunter contact")
         end
-        if not Wake.loop(o) or (r.hp and o.target_hp and o.target_hp<r.hp-.1) then
+        if not Wake.loop(o) then return finish(r,"sleep disturbed") end
+        if r.hp and o.target_hp and o.target_hp<r.hp-.1 then
+            if self.pad and recheck_sleep(r,o,now) then return wait(r) end
             return finish(r,"sleep disturbed")
         end
         if now-r.stable>29 then return finish(r,"sleep budget") end
@@ -370,7 +569,10 @@ function Wake:step(o,now,a)
     if r.stage=="place" then
         -- Offset to the side of the jaw, clear of the incoming blade.
         local dx,dz=hx-az*r.side*1.15,hz+ax*r.side*1.15
-        if length(dx,dz)>.78 or d>2.05 then return walk(r,o,now,dx,dz) end
+        local gap=length(dx,dz)
+        if (gap>.78 or d>2.05) and not (self.pad and settled_drop(r,o,now,hx,hz,d,gap)) then
+            return walk(r,o,now,dx,dz)
+        end
         if now<(r.stop_at or 0) or not idle[a] or o.item_pending then return wait(r) end
         if r.stop_at and now<r.stop_at+.32 then return wait(r) end
         if not drop_clear(r,o,hx,hz,d) then
@@ -393,6 +595,7 @@ function Wake:step(o,now,a)
             r.requests[#r.requests+1]=q
             r.request=q
             r.blocked=nil
+            r.settle_until=nil
             r.corrections=0
             r.stage="verify"
             return order(r,now,.2,"use_item",{item=kind,item_mode="place"})
@@ -401,12 +604,33 @@ function Wake:step(o,now,a)
     -- Move outward from the head, keeping the body behind it. No other
     -- attack is buffered until movement has stopped and the camera is aligned.
     fit_line(r,o)
+    if self.pad then
+        local x,z,way=WakeLine.step(r,o,now,hx,hz,d,a)
+        if way=="around" then return walk(r,o,now,x,z) end
+        if way=="blocked" then return finish(r,"blocked wake line") end
+        if way=="replan" then return wait(r) end
+    end
     ax,az=r.ax,r.az
     if self.pad then Wake.pad_spacing(r,o) end
+    if self.pad and not r.pivot and d>=7.5 and not r.retry and (not r.pivot_checked
+        or not r.final_check and idle[a] and d>=8.45 and now>=(r.stop_at or 0)+.1) then
+        if r.pivot_checked then r.final_check=true end
+        r.pivot_checked=true
+        r.pivot=Wake.flank(r,o,-ax,-az)
+        if r.pivot then
+            r.straight_spacing=r.spacing or START
+            r.spacing=PIVOT_RANGE
+        end
+    end
+    if r.pivot and (o.head_height< -1.46 or o.head_height>1.72)
+        and idle[a] and now>=(r.stop_at or 0)+.10 then
+        r.spacing,r.pivot=r.straight_spacing,nil
+    end
     local spacing=r.spacing or START
     local dx,dz=hx+ax*spacing,hz+az*spacing
-    local short=self.pad and r.slope_height and not r.retry and .17 or .36
-    if d<spacing-short or d>spacing+.36 or length(dx,dz)>1.55 then return walk(r,o,now,dx,dz) end
+    local short=r.pivot and .19 or self.pad and r.slope_height and not r.retry and .12 or .36
+    local far=self.pad and (r.pivot or r.slope_height) and .245 or .36
+    if d<spacing-short or d>spacing+far or length(dx,dz)>1.55 then return walk(r,o,now,dx,dz) end
     if now<(r.stop_at or 0)+.15 or not idle[a] then return wait(r) end
     -- 8c726e crossed a ramp. Head height fell to -1.26 m at 7.81 m
     -- and recovered to -.48 m a quarter second later. Assess height at
@@ -429,6 +653,17 @@ function Wake:step(o,now,a)
     local yaw=wrap(o.head_bearing_deg)
     if math.abs(yaw)>4 then
         return order(r,now,.15,"turn",{degrees=math.max(-72,math.min(72,yaw))})
+    end
+    if r.pivot then
+        -- Re-evaluate from the actual stance. A sliding hunter or a
+        -- newly observed barrel can invalidate the planned diagonal.
+        local updated=Wake.flank(r,o,hx/d,hz/d,d)
+        if not updated then
+            r.spacing,r.pivot=r.straight_spacing,nil
+            return wait(r)
+        end
+        r.pivot=updated
+        yaw=wrap(yaw+updated.angle)
     end
     r.started,r.draw_distance,r.draw_yaw=now,d,yaw
     r.stage="draw"

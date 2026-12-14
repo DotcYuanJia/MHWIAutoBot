@@ -2,6 +2,7 @@
 -- separates the rider's own retreat from a monster that changed zones.
 local Rider={}
 local Beam=require("orange.beam_geometry")
+local Sky=require("orange.sky_rail")
 local headings={"forward","forward_right","right","back_right","back","back_left","left","forward_left"}
 local steering={cPorterRideDash=true,cPorterRideRun=true,cPorterRideTurn90=true,
     cPorterRideTurn180=true,cPorterRideSplint=true,cPorterRideIdle=true,cPorterRideWalk=true}
@@ -76,6 +77,10 @@ function Rider.read(c,o,now,h,move,crossing,through,recovery)
     local radius=hurt and 18 or hazard and 14 or 10
     local info={age=now-s.start,distance=d,away=s.speed,goal=radius,rescue=not not rescue,crossing=crossing}
     o.ride_orbit=info
+    if o.air_rail and not hurt and (not crossing or crossing=="shot") then
+        local action,keys=Sky.ride(c,o,now,s.sign)
+        if action then info.mode=o.air_rail.choice;return action,keys end
+    end
     if not hazard and now>=(c.next_mount or 0) and math.abs((p.y or 0)-(t.y or 0))<6 then
         local punish=(recovery or 0)>145 and (o.aim_distance or 99)<13 and (o.aim_age or 1)<.18
         local brake=c.config and c.config.input_backend=="gamepad" and o.motion_bank_id==2

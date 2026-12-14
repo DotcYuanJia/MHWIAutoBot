@@ -20,7 +20,7 @@ RUN="""
 local F=require("orange.hit_forecast")
 local M=require("orange.hit_motion")
 local P=require("orange.hit_preview")
-function replay(o,now)
+function replay(o,now,lean)
     local v=o.hit_volumes
     local old=o.hit_forecast
     local parts=v.hunter
@@ -36,7 +36,7 @@ function replay(o,now)
         if s.index==old.closest then f.closest=s end
     end
     if not f.closest or not f.gap then return end
-    local q=F.predict(f,o,now,P.hint(o,now))
+    local q=F.predict(f,o,now,P.hint(o,now),lean)
     return q,f
 end
 function projection(f,o,now)

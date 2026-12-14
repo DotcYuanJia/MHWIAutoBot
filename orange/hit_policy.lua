@@ -1,6 +1,7 @@
 -- Consume geometric evidence only for the assigned on-foot hunt. The
 -- motion fallback remains available for incomplete or out-of-date frames.
 local P={}
+P.route=require("orange.hit_forecast").route
 local guardable={[0]=true,[1]=true,[2]=true,[6]=true,[7]=true,[8]=true,[12]=true}
 local sweep={[86]=true,[87]=true}
 local permits={[225]=true,[226]=true,[86]=true,[87]=true,[128]=true,[129]=true,
@@ -51,14 +52,14 @@ function P.choose(o,q,h,delay,locked)
             and (o.aim_decision or {}).ready and not o.storm and not o.ground_events
             and not o.rey_chain and not sweep[o.motion_id] and o.motion_id~=96 and o.motion_id~=99
             and (o.health_ratio or 0)>.40 then return "press" end
-        if q.walk and q.walk.clear and mobile(o,h) then return "walk" end
+        if mobile(o,h) and P.route(q,"walk") and q.walk.clear then return "walk" end
         -- No move is needed to avoid a high or receding pass. Save the
         -- roll and keep a legal buffered action alive for the next tick.
         return "watch"
     end
     if not q.eta then return end
-    if q.source=="active" and q.walk and q.walk.clear and mobile(o,h)
-        and q.eta>=.14 and (q.walk.margin or 1)>.24 then return "walk" end
+    if q.source=="active" and q.eta>=.14 and mobile(o,h) and P.route(q,"walk")
+        and q.walk.clear and (q.walk.margin or 1)>.24 then return "walk" end
     local behind=math.abs(o.facing_bearing_deg or 180)>80
     if q.source=="active" and q.entry and delay and o.drawn and guardable[q.danger_set]
         and not behind and not q.flank and math.abs(q.impact_angle or q.angle or o.facing_bearing_deg or 180)<46
@@ -66,6 +67,6 @@ function P.choose(o,q,h,delay,locked)
         if q.entry>delay+.085 and q.complete and mobile(o,h) then return "wait_guard" end
         if q.entry<=delay+.085 then return "guard" end
     end
-    if q.roll and q.tracks>0 then return "roll" end
+    if q.tracks and q.tracks>0 and P.route(q,"roll") then return "roll" end
 end
 return P

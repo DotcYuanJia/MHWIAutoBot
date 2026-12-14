@@ -4,9 +4,9 @@
 
 《怪物猎人 荒野》Steam 版离线单人狩猎机器人。大剑猎人带随从猫，自动接单、补给、赶路、战斗、剥取、领奖并回营。
 
-**无言的闪光 · 历战王煌雷龙 · 18 分 30.40 秒 · 零力尽** · [实测版本](https://github.com/DotcYuanJia/MHWIAutoBot/commit/20bca911998cb9a5fed4af51aae50c32855328b8)
+**无言的闪光 · 历战王煌雷龙 · 17 分 59.63 秒 · 零力尽**
 
-默认使用虚拟 Xbox 手柄。针对双扫和起跳折返滑翔，猎人会提前调整站位，择机上捞相杀、格挡或追击。后续的格挡和蓄力衔接调整仅做过离线验证。
+战斗决策已拆成独立阶段。猎人会提前切入空中雷射的落点，对开放弱点和伤口使用集中贯穿斩，并在开眠时争取用真蓄末段首中头部。
 
 <p align="center">
   <img src="docs/media/rey-roar-tackle.gif" width="49%" alt="肩撞顶吼" />
@@ -32,6 +32,8 @@ python bot.py install
 
 使用键鼠时可跳过驱动和第一条命令，运行 `python bot.py run --quest 600100 --input keyboard`。
 
+默认任务为 `600100`。其他委托的战斗策略仍需分别验证。
+
 <details>
 <summary>其他命令与离线测试</summary>
 
@@ -51,4 +53,4 @@ python -B -X utf8 tests/run_lua.py
 
 </details>
 
-早期演示 · [顶吼](docs/media/roar-tackle.gif) · [翻滚](docs/media/claw-bite.gif) · [躲避吐息](docs/media/fire-dodge.gif) · [分发说明](NOTICE.md)
+[分发说明](NOTICE.md)

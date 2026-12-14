@@ -29,8 +29,7 @@ function L.observe(c,o,now)
     elseif p.sustain and h==p.hunter and h==p.expected and now-p.at>=.15 then
         state="continuing"
     elseif h and h~=p.hunter and (starts[h] or h:match("^cPenetrateSlash")) then
-        if p.leap and h~="cSpiritSideSlash" then state="other_branch"
-        elseif p.action=="focus_strike" and not h:match("^cPenetrateSlash") then state="other_branch"
+        if p.action=="focus_strike" and not h:match("^cPenetrateSlash") then state="other_branch"
         elseif p.action=="charge" and p.expected and h~=p.expected then
             if h=="cIdleToCharge" or h=="cWpMoveOn" then p.transition=h
             elseif h=="cTackle" or h:find("Slash",1,true) then state="other_branch" end
@@ -98,7 +97,7 @@ function L.record(c,o,now,intent,detail)
         c.order_pending=nil
     end
     if attack[a] then
-        c.order_pending={id=c.order_id,at=now,last=now,hunter=short(o.hunter_action_name),sustain=intent.sustain,leap=intent.leap,
+        c.order_pending={id=c.order_id,at=now,last=now,hunter=short(o.hunter_action_name),sustain=intent.sustain,
             action=a,uid=o.target_unique_index,expected=a=="charge" and c.charge_action or nil}
     end
 end

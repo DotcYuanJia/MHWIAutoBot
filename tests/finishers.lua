@@ -67,13 +67,15 @@ end
 for _,id in ipairs({217,279,280})do
     local o,c=obs(),Combat.new()
     o.hunter_motion_id,o.hunter_action_frame=id,29
+    o.aim_kind,o.focus_active,o.aim_active="active_head",true,true
+    o.gs_tracks={slot=0,slots=3,focus_strike={index=54,source="bits",open=false,pre=true}}
     local i=c:step(o,0)
-    assert(not i or not i.leap)
-    o.hunter_action_frame=30
+    assert(not i or i.action~="focus_strike")
+    o.hunter_action_frame=32
     i=c:step(o,.04)
-    assert(i and i.action=="secondary" and i.leap and i.forward)
+    assert(i and i.action=="focus_strike" and i.focus_active)
     assert(not c:step(o,.13))
-    o.hunter_action_name,o.hunter_motion_id,o.hunter_action_frame="app.Wp00Action.cSpiritSideSlash",218,4
+    o.hunter_action_name,o.hunter_motion_id,o.hunter_action_frame="app.Wp00Action.cPenetrateSlashHigh",532,4
     c:step(o,.30)
     assert(o.finisher_result.state=="animation" and o.order_result.state=="observed")
     o.hit_count,o.last_hit_action,o.last_hit_time=7,o.hunter_action_name,.49
@@ -96,10 +98,12 @@ i=c:step(o,1.51)
 assert(i.action=="focus_strike" and i.wound_finish)
 assert(not c:step(o,1.56))
 o=obs()
+o.aim_kind,o.focus_active,o.aim_active="active_head",true,true
+o.gs_tracks={slot=0,slots=3,focus_strike={index=54,source="bits",open=true,pre=true}}
 o.hunter_action_frame=121.5
-assert(not (Combat.new():step(o,0)or{}).leap)
+assert((Combat.new():step(o,0)or{}).action~="focus_strike")
 o.hunter_motion_bank_id,o.hunter_action_frame=21,38
-assert(not (Combat.new():step(o,0)or{}).leap)
+assert((Combat.new():step(o,0)or{}).action~="focus_strike")
 print("Weak point index, scar state, tackle routes, actual attack, contact and distinct stagger evidence passed")
 o,c=obs(),Combat.new()
 o.hunter_action_name,o.hunter_motion_id,o.hunter_action_frame="app.Wp00Action.cWpMoveOn",221,7
@@ -114,6 +118,7 @@ o.aim_candidates[1].distance=4.2
 o.aim_kind,o.aim_distance="active_head",4.2
 o.focus_active,o.aim_active=true,true
 o.hunter_motion_id,o.hunter_action_frame=213,35
+o.gs_tracks={slot=0,slots=3,focus_strike={index=54,source="bits",open=false,pre=true}}
 local queued=c:step(o,1.41)
 assert(queued.action=="focus_strike" and queued.duration>.3)
 o.hunter_action_frame=39.55

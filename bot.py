@@ -5,10 +5,13 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sys
 import time
 import uuid
+
+from autobot import deployment
+from autobot.trace import TraceWriter
+from autobot.quests import DEFAULT_QUEST, matching, show_quests, select_quest, pick_quest
 
 ROOT = Path(__file__).resolve().parent
 
@@ -36,7 +39,6 @@ def steam_game():
 
 DEFAULT_GAME = steam_game()
 END = {"complete", "skipped", "failed", "unconfirmed", "blocked", "error", "load_error"}
-DEFAULT_QUEST = "600100"
 
 
 if os.name == "nt":
@@ -121,68 +123,16 @@ def catalog():
     return document
 
 
-def matching(quests, query):
-    key = query.strip().casefold()
-    if key in {"wounded hollow", "龙谷遗址"}:
-        key = "st401"
-    return [q for q in quests if any(key in str(q.get(field, "")).casefold()
-                                     for field in ("asset_id", "title", "enemy_name", "stage_symbol"))]
-
-
-def show_quests(choices):
-    for q in choices:
-        note = " (training only: first target)" if q.get("training_only") else ""
-        arena = "Wounded Hollow" if q["stage_symbol"] == "ST401" else q["stage_symbol"]
-        print(f"{q['asset_id']}  ★{q['stars']}  {q['title']}  ·  {q['enemy_name']}  ·  {arena}{note}")
-
-
-def select_quest(quests, selector):
-    key = selector.strip()
-    exact = [q for q in quests if key in (q["asset_id"], q["title"])]
-    if len(exact) == 1:
-        return exact[0]
-    show_quests(exact or matching(quests, key)[:12])
-    raise SystemExit("Specify a single quest by ID or its exact Chinese title.")
-
-
-def pick_quest(quests):
-    default = select_quest(quests, DEFAULT_QUEST)
-    print("Enter a quest ID or its exact Chinese title to start. Search by keyword, enter ? to list all quests, or q to quit.")
-    while True:
-        try:
-            key = input(f"Quest [Enter for {default['asset_id']} - {default['title']}] > ").strip()
-        except (EOFError, KeyboardInterrupt):
-            return None
-        if not key:
-            return default
-        if key.casefold() == "q":
-            return None
-        choices = matching(quests, "" if key == "?" else key)
-        exact = [q for q in choices if key in (q["asset_id"], q["title"])]
-        if len(exact) == 1:
-            return exact[0]
-        if choices:
-            show_quests(choices)
-        else:
-            print("No matching single-target quests. Try another keyword or a quest ID.")
-
-
 def install(game, data):
-    autorun = game / "reframework" / "autorun"
-    if not ((game / "dinput8.dll").is_file() and autorun.is_dir()):
-        raise SystemExit("REFramework or its autorun directory is missing")
-    (autorun / "orange").mkdir(exist_ok=True)
-    data.mkdir(parents=True, exist_ok=True)
-    write(data / "quests.json", catalog())
-    for path in [ROOT / "OrangeAutoBot.lua", *sorted((ROOT / "orange").glob("*.lua"))]:
-        target = autorun / path.relative_to(ROOT)
-        shutil.copyfile(path, target.with_suffix(".lua.tmp"))
-        os.replace(target.with_suffix(".lua.tmp"), target)
-    print("Installed. In a running game select REFramework > ScriptRunner > Reset scripts.")
+    try:
+        record=deployment.install(ROOT, game, data)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Installation failed. {exc}") from exc
+    print(f"Verified {record['modules']} scripts, build {record['build']}. Use ScriptRunner > Reset scripts in REFramework.")
 
 
 def run(game, data, operation="hunt", quest=None, resume=False, parts=None, trial_seconds=None,
-        backend="gamepad"):
+        backend="gamepad", full_trace=False):
     from orange_input import controller_for
     from input_timer import InputTimer
     trial=None
@@ -213,6 +163,7 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None, tria
             raise SystemExit("This quest is for Wounded Hollow training only. Use drill.")
         if operation == "drill" and quest["stage_symbol"] != "ST401":
             raise SystemExit("drill is only available for Wounded Hollow quests.")
+    host_version = deployment.host_version(ROOT)
     lock = (data / "worker.lock").open("a+b")
     lock.seek(0)
     try:
@@ -227,6 +178,8 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None, tria
     cmd = {"boot": initial["boot"], "session": session, "operation": operation, "resume": resume}
     readonly=operation in ("check","shadow")
     cmd["config"]={"input_backend":"readonly" if readonly else backend}
+    if operation=="hunt" and backend=="gamepad" and str((quest or {}).get("asset_id"))=="600100":
+        cmd["config"]["lean"]=not full_trace
     if parts is not None:
         cmd["config"]["parts"]=parts
     task = "Camp restock"
@@ -243,14 +196,18 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None, tria
     gamepad=backend=="gamepad" and not readonly
     mode=f"Xbox / XInput {controller.slot}" if gamepad else "read-only" if readonly else "keyboard / mouse"
     print(f"{task} · {mode}. Focus the game. F8 stops input. Log: {trace}", flush=True)
-    last_seq, last_phase, last_detail, last_record = -1, "", "", 0
+    last_seq, last_phase = -1, ""
     lease, started, focus_last = 0, time.perf_counter(), None
     last_heartbeat = started
     reader = StatusReader(status_path)
-    previous_action = None
-    detailed = operation in ("shadow","drill") or (operation == "hunt" and cmd.get("quest") == "600100")
+    stop_path = data / "stop.json"
+    buffered = cmd["config"].get("lean", False)
+    provenance = {"lua": initial.get("build"), "host": host_version,
+                  "lean": cmd["config"].get("lean",False), "schema": 1}
+    recorder = None
     try:
-        with trace.open("w", encoding="utf-8", buffering=1) as log, InputTimer(gamepad) as timer:
+        with trace.open("w", encoding="utf-8", buffering=65536 if buffered else 1) as log, InputTimer(gamepad) as timer:
+            recorder = TraceWriter(log,started,cmd,provenance)
             if gamepad:
                 # XInput sees hot-plug before the game does. Let the
                 # game attach while the report stays exactly neutral.
@@ -261,7 +218,7 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None, tria
                 controller.poll()
                 if ctypes.windll.user32.GetAsyncKeyState(0x77) & 0x8000:
                     return "stopped by F8"
-                if read(data / "stop.json").get("session") == session:
+                if stop_path.is_file() and read(stop_path).get("session") == session:
                     return "stopped by command"
                 status, file_age = reader.poll()
                 foreground = controller.foreground()
@@ -314,25 +271,10 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None, tria
                         receipts=controller.take_receipts()
                         if receipts:
                             status["xinput_receipts"]=receipts
-                    sample = status.get("obs") or {}
-                    action = (sample.get("action_name"), sample.get("hunter_action_name"),
-                              sample.get("hit_count"), sample.get("body_attack_set"))
-                    nearby_ride = (phase == "travel" and cmd.get("quest") == "600100"
-                                   and sample.get("mounted") and (sample.get("distance") or 1e6) <= 85)
-                    engaged = (phase in {"hunt","shadow"} or nearby_ride) and sample.get("target_found")
-                    record_frame = engaged and (action != previous_action or detailed)
-                    if (record_frame or stop_reason or phase != last_phase or detail != last_detail or intent or status.get("xinput_receipts")
-                            or status.get("item_request") or sample.get("sharpening")
-                            or sample.get("offset_response") or now-last_record >= 1):
-                        record = dict(status, elapsed=round(now-started, 3), foreground=foreground, operation=operation)
-                        if phase in {"hunt", "travel"}:
-                            record.pop("supply", None)
-                        log.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
-                        last_record = now
-                        previous_action = action
+                    recorder.observe(status,now,foreground)
                     if phase != last_phase:
                         print(f"{now-started:7.1f}s {phase}  {status.get('detail','')}", flush=True)
-                    last_seq, last_phase, last_detail = seq, phase, detail
+                    last_seq, last_phase = seq, phase
                     if stop_reason:
                         print(f"{now-started:7.1f}s sample stop  {stop_reason}",flush=True)
                         return "stopped short trial " + stop_reason
@@ -351,7 +293,7 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None, tria
                 write(data / "command.json", dict(cmd, enabled=False))
             finally:
                 lock.close()
-        if detailed and trace.exists():
+        if recorder is not None and recorder.detailed and trace.exists():
             from analyze_hunt import report
             review = trace.with_suffix(".md")
             try:
@@ -366,6 +308,7 @@ def main():
     parser.add_argument("--input", choices=("gamepad","keyboard"), default="gamepad",
                         help="Use a virtual Xbox controller (default) or keyboard and mouse.")
     parser.add_argument("command", choices=["install", "list", "pick", "check", "run", "drill", "shadow", "restock", "status", "stop"])
+    parser.add_argument("--full-trace", action="store_true", help="Record full collision paths and direction scores for replay.")
     parser.add_argument("--parts", choices=["live","shadow"], help="Compare hit-zone choices in shadow mode or apply them in live mode. The shadow command never sends input.")
     parser.add_argument("--quest", help="Quest ID or exact Chinese title. Use a keyword with list.")
     parser.add_argument("--resume", action="store_true", help="Resume only the specified quest if it is already in progress.")
@@ -412,6 +355,8 @@ def main():
                 quest = select_quest(quests, default if args.quest is None else args.quest)
         operation = "hunt" if args.command in {"pick", "run"} else args.command
         options={} if args.trial_seconds is None else {"trial_seconds":args.trial_seconds}
+        if args.full_trace:
+            options["full_trace"] = True
         result = run(game, data, operation, quest, args.resume, args.parts, backend=args.input, **options)
         print(result)
         return 0 if result.startswith(("complete", "stopped")) else 1

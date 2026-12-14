@@ -274,7 +274,8 @@ local function install()
     installed=true
 end
 function Rail.reset() watch,ground=nil,nil end
-function Rail.sample(o,now)
+function Rail.sample(o,now,lean)
+    o.ground_status,o.ground_diag=nil,nil
     local move=(o.action_name or ""):match("([%w_]+)$")
     if o.playing~=true or o.quest_id~=450 or o.target_legendary~=2 or not o.target_found
         or o.target_profile~="rey_dau" or not o.target_unique_index or not o.target_object_address
@@ -296,8 +297,14 @@ function Rail.sample(o,now)
     Discharge.sample(ground,o,now)
     Beam.sample(ground,o,now)
     if ground.last or next(ground.counts) or setup_error then
-        o.ground_diag={counts=ground.counts,latest=ground.last,setup=setup_ready,spawn=spawn_ready,error=setup_error,
-            last_ready=ground.last_ready,child_match=ground.child_match}
+        -- Always deliver the current sensor state to defense. Only the
+        -- large diagnostic payload can be sampled at a lower frequency.
+        o.ground_status={spawn=spawn_ready,last_ready=ground.last_ready}
+        if not lean or setup_error or ground.error or now>=(ground.diag_after or 0) then
+            ground.diag_after=now+1.0
+            o.ground_diag={counts=ground.counts,latest=ground.last,setup=setup_ready,spawn=spawn_ready,error=setup_error,
+                last_ready=ground.last_ready,child_match=ground.child_match}
+        end
     end
     o.ground_sensor_error=ground.error
     if move~="cRailgunShortRange" and move~="cToRailgunShortRangeTakeOff" then

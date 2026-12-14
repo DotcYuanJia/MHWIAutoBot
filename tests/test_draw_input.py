@@ -6,9 +6,22 @@ from orange_input import Executor
 
 
 class DrawInput(unittest.TestCase):
-    def test_leap_is_forward_and_secondary_only(self):
-        self.ctrl.apply({"action":"secondary","leap":True,"forward":True})
-        self.assertEqual(self.events,[("w",True),("rmb",True)])
+    def test_monster_input_rejects_stale_ride(self):
+        o=dict(quest_id=450,target_profile="rey_dau",playing=True,target_found=True,
+               mounted=False,hunter_motion_bank_id=16,hunter_action_name="app.PlayerCommonAction.cBattleRideMove")
+        self.assertTrue(self.ctrl.apply("ride_weapon",obs=o,phase="hunt"))
+        self.assertEqual(self.events,[("r",True)])
+        o["mounted"]=True
+        self.assertFalse(self.ctrl.apply("ride_weapon",obs=o,phase="hunt"))
+        self.assertFalse(self.ctrl.held)
+
+    def test_pierce_and_strong_sweep_have_separate_inputs(self):
+        self.ctrl.apply({"action":"focus_strike","focus_active":True})
+        self.assertEqual(self.events,[("shift",True)])
+        self.ctrl.release()
+        self.events.clear()
+        self.ctrl.apply({"action":"secondary","strong_side":True})
+        self.assertEqual(self.events,[("rmb",True)])
         self.ctrl.release()
 
     def test_explicit_sheathed_dive_keeps_sprint_until_space(self):

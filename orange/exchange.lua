@@ -6,6 +6,7 @@ local Reach=require("orange.reachability")
 local Ground=require("orange.discharge")
 local Plan=require("orange.gs_planner")
 local X={}
+local Evidence=require("orange.policy.evidence")
 local dirs={"forward","forward_right","right","back_right","back","back_left","left","forward_left"}
 local function sector(yaw)return math.floor((yaw+22.5)/45)%8 end
 local function direction(yaw)return dirs[sector(yaw)+1] end
@@ -194,21 +195,7 @@ function X.observe(c,o,t,m,h,recovery)
             x.pre,x.start=w[1],w[2]
         end
     end
-    if p and p.source=="prior" then
-        if p.family=="hook" and p.reliable and p.first=="hook" then x.reserve="opposite_hook"
-        elseif p.family=="bite" and p.reliable and p.first=="burst" then x.reserve="short_rail"
-        elseif p.family=="middle" and p.first=="middle" and p.reliable then x.reserve="second_rail"
-        elseif p.family=="middle" and p.first=="burst" and p.votes*2>p.count then x.reserve="short_rail"
-        elseif p.family=="slam" and p.first=="pass" and p.reliable then x.reserve="glide"
-        elseif p.family=="slam" and p.first=="burst" and p.votes*2>p.count then x.reserve="short_rail"
-        elseif p.family=="pair_air" and p.reliable and p.first=="wing_end" then x.reserve="wing"
-        elseif p.family=="sweep_end" and (p.first=="slam" or p.first=="burst") then x.reserve="slam_or_rail" end
-    end
-    if x.row_hint=="hook" and x.reserve==nil and (o.motion_id==225 or o.motion_id==226)
-        and (o.action_frame or 0)>43 then x.reserve="opposite_hook" end
-    if x.row_hint=="middle" and x.reserve==nil and m=="cRailgunMiddle" and (o.action_frame or 0)>118 then
-        x.reserve="second_rail"
-    end
+    x.reserve,x.advice=Evidence.reserve(p)
     if m=="cTailSwing" and o.motion_bank_id==2 and (o.motion_id==187 or o.motion_id==188)
         and o.action_frame<=222 then x.reserve="second_tail" end
     if h=="cAttackToWalk" or h=="cAttackToWalkLater" then
@@ -427,7 +414,8 @@ function X.before_attack(c,o,t,h)
         x.block="short_reaction"
         return "save true slash through brief reaction"
     end
-    if c.config and c.config.input_backend=="gamepad" and h=="cPenetrateSlashHighHitWeakGround"
+    if c.config and c.config.input_backend=="gamepad"
+        and (h=="cPenetrateSlashHighHitWeakGround" or h=="cPenetrateSlashHighHitFinish")
         and o.hunter_motion_bank_id==20 and o.hunter_motion_id==537
         and (o.hunter_action_frame or 999)<=168 and x.move=="cDamageCriticalHit"
         and o.motion_bank_id==3 and o.motion_id==79 and x.frames and x.frames<178 then
@@ -442,7 +430,8 @@ function X.before_attack(c,o,t,h)
         x.block="tail_recovery"
         return "save guard at end of tail sever"
     end
-    if x.row_hint=="jab" and (h=="cStrongVerticalSlash" or x.link=="spirit") then
+    local q=o.rey_forecast
+    if q and q.source=="requested" and q.first=="jab" and (h=="cStrongVerticalSlash" or x.link=="spirit") then
         x.block="dash_link"
         return "reserve cancel before likely thrust"
     end
@@ -664,6 +653,7 @@ local function charge_lead(o,m)
         if b==2 and (i==26 or i==27) then return (9-f)*60/rate,i==26 and 0 or 7 end
     end
 end
+X.charge_lead=charge_lead
 local function returning(o,m)
     return m=="cBladeGlideFromGroundToGround" or m=="cBladeGlideFromGround"
         or m=="cToBladeGlideFromGroundToGroundAttack" or m=="cToBladeGlideFromGroundAttack"

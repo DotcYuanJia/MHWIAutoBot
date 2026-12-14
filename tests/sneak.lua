@@ -157,4 +157,49 @@ do
     o.sneak.at=108.2
     assert(not pad:step(o,108.2) and pad.report.attempts==1)
 end
-print("Sneak: rear steering, sheathing, late prompt, one-shot input and hit confirmation passed")
+do
+    local function run_in()
+        local c=Sneak.new({input_backend="gamepad"})
+        local o=close_rey()
+        o.quest_id,o.target_id=450,23
+        o.player_position,o.target_position={x=0,y=1,z=0},{x=6,y=2,z=0}
+        o.hunter_action_name="app.PlayerCommonAction.cRun"
+        o.sneak.behind,o.sneak.sight_match,o.sneak.eligible=true,false,true
+        o.sneak.target_bearing,o.sneak.rear_distance,o.distance=5,3.5,6.6
+        o.head_facing_player_deg=152
+        return c,o
+    end
+    local a,b=run_in()
+    b.distance,b.sneak.rear_distance,b.action_name=9.8,6.9,"app.Em0156_00Action.cWalk"
+    assert(a:step(b,100).rear_approach)
+    a,b=run_in()
+    b.distance,b.sneak.rear_distance,b.action_name=9.8,6.9,"app.Em0156_00Action.cIdle"
+    local hold=a:step(b,100)
+    assert(not hold or hold.action~="sneak_attack")
+    a,b=run_in()
+    local early=select(1,a:step(b,100))
+    assert(early and early.rear_approach and early.action=="sneak_attack" and a.report.attempts==1)
+    b.sneak.at=100.13
+    local retry=a:step(b,100.13)
+    assert(not retry or retry.action~="sneak_attack")
+    b.sneak.sight_match=true
+    b.sneak.at=100.29
+    assert(a:step(b,100.29).action=="sneak_attack" and a.report.attempts==2)
+    assert(not a:step(b,100.55))
+    a,b=run_in()
+    assert(a:step(b,100).rear_approach)
+    b.in_combat,b.hunter_action_name=true,"app.Wp00Action.cStealthAttack"
+    assert(not a:step(b,100.1) and a.report.early_confirmed and a.report.attempts==1)
+    for _,key in ipairs({"front","other","busy","combat","stale","high"}) do
+        a,b=run_in()
+        if key=="front" then b.sneak.behind=false
+        elseif key=="other" then b.sneak.other_target=true
+        elseif key=="busy" then b.item_pending=true
+        elseif key=="combat" then b.in_combat=true
+        elseif key=="stale" then b.sneak.at=99.82
+        elseif key=="high" then b.target_position.y=8 end
+        local i=a:step(b,100)
+        assert(not i or i.action~="sneak_attack",key)
+    end
+end
+print("Sneak: rear steering, trusted target, early gamepad input and bounded confirmation passed")

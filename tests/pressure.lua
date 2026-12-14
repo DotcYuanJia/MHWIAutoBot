@@ -42,9 +42,10 @@ o,c=obs(),C.new()
 o.mounted=false
 P.observe(c,o,0,"cHook")
 P.observe(c,o,.1,"cDash")
-assert(o.rey_chain.next=="cStungun" and o.rey_chain.source=="pair")
+assert(not o.rey_chain and o.chain_hint.next=="cStungun" and o.chain_hint.source=="pair",
+    "seven historical examples are a hint only")
 P.observe(c,o,.7,"cDash")
-assert(not o.rey_chain,"no stale pair after a gap")
+assert(not o.rey_chain and not o.chain_hint,"no stale pair after a gap")
 P.observe(c,o,.8,"cSlashLeftDouble")
 assert(o.rey_chain.next=="cToSlashLeftDoubleSecond")
 o.enemy_intent={change_requested=true,next_name="app.Em0156_00Action.cDamageMax",sample_at=.9}

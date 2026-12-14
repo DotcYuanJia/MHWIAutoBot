@@ -82,6 +82,38 @@ assert(select(3,loot:step(4,obs))==nil)
 hg._IsPopCompleted=true;obs.hunter_action_name=nil
 _,_,intent,report=loot:step(5,obs)
 assert(intent==nil and report.carving=="exhausted" and report.carve_animations==1)
+do
+    local quick=Loot.new(loot.goal,"gamepad")
+    quick:observe(obs)
+    quick.address=tostring(target_obj:get_address())
+    obs.playing=false
+    obs.hunter_action_name="app.PlayerCommonAction.cIdle"
+    timed.get_Timer,timed.get_Limit=.6,60
+    hg._IsPopCompleted=false
+    browser.get_IsEnableHagitori=false
+    local phase,_,early=quick:step(6,obs)
+    assert(phase=="loot" and early.mode=="camera" and early.duration<.13)
+    assert(not select(3,quick:step(6.1,obs)))
+    timed.get_Timer=23
+    quick.report.carve_requests,quick.report.carve_animations=2,2
+    assert(not select(3,quick:step(29,obs)))
+    assert(not select(3,quick:step(30,obs)))
+    quick.report.carve_requests=3
+    obs.hunter_action_name="app.PlayerCommonAction.cHagitori"
+    assert(not select(3,quick:step(31,obs)))
+    obs.hunter_action_name="app.PlayerCommonAction.cIdle"
+    assert(not select(3,quick:step(32,obs)))
+    local p,_,order=quick:step(32.55,obs)
+    assert(p=="loot" and order.mode=="return" and order.duration==1.6 and order.carved==3)
+    assert(quick:step(33,obs)=="loot" and not select(3,quick:step(33.6,obs)))
+    timed.get_Timer=59
+    assert(not select(3,quick:step(40,obs)))
+    timed.get_Timer,timed.get_Limit=nil,nil
+    browser.get_IsEnableHagitori=true
+    hg._IsPopCompleted=true
+    obs.playing=true
+    obs.hunter_action_name=nil
+end
 gui_data.isQuestResultFlowActive=true; results.get_MissionId=451
 assert(select(3,loot:step(6,obs))==nil and claims==0)
 results.get_MissionId=450;ctx.get_IsView=true

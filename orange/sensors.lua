@@ -4,6 +4,7 @@ local Sensors = {}
 local Targets = require("orange.targets")
 local items = require("orange.items")
 local threats = require("orange.threats")
+local perf = require("orange.perf")
 local intent_sensor = require("orange.intent_sensor")
 local rey_sensor = require("orange.rey_sensor")
 local emslot = require("orange.em_slot").read
@@ -79,6 +80,7 @@ end
 -- monster and the game camera used by the previous render callback.
 if re and re.on_frame then
     re.on_frame(function()
+        perf.render()
         local p = project_request
         if not p then return end
         project_request = nil
@@ -89,7 +91,7 @@ if re and re.on_frame then
     end)
 end
 
-local function hunter_data(obs)
+local function hunter_data(obs,lean)
     local player = call(sdk.get_managed_singleton("app.PlayerManager"), "getMasterPlayer")
     local hunter = call(player, "get_Character")
     obs.player_ready = hunter ~= nil
@@ -140,7 +142,7 @@ local function hunter_data(obs)
     end
     obs.mounted = call(hunter, "get_IsPorterRiding")
     if obs.drawn==true or (obs.hunter_motion_bank_id==20 and obs.weapon_type==0) then
-        gs_sensor.sample(obs,hunter,false)
+        gs_sensor.sample(obs,hunter,false,lean)
     end
     obs.in_combat = call(hunter, "get_IsCombat")
     local status = call(hunter, "get_HunterStatus")
@@ -442,7 +444,7 @@ local function aim_point(browser, p, root, transform, head, previous, now, anato
     return pick(),points
 end
 
-local function monster_data(obs, now, hunter, goal, director)
+local function monster_data(obs, now, hunter, goal, director, lean)
     local info, holder, em, browser, candidate = find_target(now, obs, goal, director)
     obs.target_found = info ~= nil
     if not info then
@@ -502,6 +504,16 @@ local function monster_data(obs, now, hunter, goal, director)
                         facing.horns[#facing.horns+1]={name=name,pos=tip}
                     end
                 end
+                -- The sleeping wing can fold over the head. The ordinary
+                -- aim point tracks IndexW2 only. Keep both ends for wake-up.
+                facing.wings={}
+                for _,side in ipairs({"L_","R_"}) do
+                    local a=joint_position(transform,side.."IndexW1")
+                    local b=joint_position(transform,side.."IndexW2")
+                    if a and b and facing.head and geometry(facing.head,a)<18 and geometry(a,b)<12 then
+                        facing.wings[#facing.wings+1]={side=side,a=a,b=b}
+                    end
+                end
             end
             if facing and (anatomy=="rathalos" or anatomy=="rey_dau") then
                 facing.airborne,facing.flight_source=read_flight(browser,enemy)
@@ -522,6 +534,7 @@ local function monster_data(obs, now, hunter, goal, director)
             if facing.head and now-facing.at <= .18 and geometry(t,facing.head) < 30 then
                 obs.head_position, obs.head_age = facing.head, now-facing.at
                 if facing.horns then obs.horn_points=facing.horns end
+                if facing.wings then obs.sleep_wings=facing.wings end
                 obs.head_distance, obs.head_bearing_deg = geometry(p, facing.head, mat)
                 obs.head_height = facing.head.y-p.y
                 if obs.facing_bearing_deg and obs.bearing_deg and obs.head_bearing_deg then
@@ -609,16 +622,16 @@ local function monster_data(obs, now, hunter, goal, director)
             end
         end
     end
-    rail.sample(obs,now)
+    rail.sample(obs,now,lean)
     if obs.distance and (obs.distance<=40 or obs.beam_events and obs.distance<=70) then
-        local ok,err=pcall(threats.sample,enemy,obs,now,hunter_transform,hunter)
+        local ok,err=pcall(threats.sample,enemy,obs,now,hunter_transform,hunter,lean)
         if not ok then obs.body_attack_read_error=tostring(err) end
     else
         threats.reset()
     end
 end
 
-function Sensors.sample(combat_readings, goal)
+function Sensors.sample(combat_readings, goal, lean)
     -- Q.resolve returns a fresh goal per controller session, including two
     -- successive runs of the same mission. Do not inherit the former UID.
     if goal ~= bound_goal then clear_target(); bound_goal=goal end
@@ -641,7 +654,7 @@ function Sensors.sample(combat_readings, goal)
         inventory, inventory_at = nil, 0
         return obs
     end
-    local hunter = hunter_data(obs)
+    local hunter = hunter_data(obs,lean)
     if obs.player_ready and sdk.get_primary_camera then
         local mat=call(sdk.get_primary_camera(),"get_WorldMatrix")
         if mat and mat[2] then
@@ -651,7 +664,7 @@ function Sensors.sample(combat_readings, goal)
     end
     if combat_readings ~= false and goal and type(goal.mission_id)=="number" and obs.playing == true and obs.quest_id == goal.mission_id then
         local now = os.clock()
-        monster_data(obs, now, hunter, goal, call(mission,"get_QuestDirector"))
+        monster_data(obs, now, hunter, goal, call(mission,"get_QuestDirector"),lean)
         if now >= inventory_at then
             inventory, inventory_at = items.available(), now + 0.5
         end

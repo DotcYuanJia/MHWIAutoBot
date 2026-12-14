@@ -51,11 +51,10 @@ c,o=frame()
 o.drawn=true;o.gs_flags={tackle_category=2,tackle_index=17}
 o.exchange.frames=175
 sel=select(c,o,"cTackle")
-assert(o.strike_plan.kind=="spirit" and o.strike_plan.leap.fit)
-assert(o.strike_plan.leap.cancel>2.3 and o.strike_plan.leap.cancel<2.5)
+assert(o.strike_plan.kind=="spirit" and o.strike_plan.contact_slack<0 and not o.strike_plan.leap)
 o.exchange.frames=45
 select(c,o,"cTackle")
-assert(o.strike_plan.leap.late and not o.strike_plan.leap.fit)
+assert(o.strike_plan.contact_slack< -2 and o.strike_plan.cancel_slack< -3)
 o.exchange.stage="roar";o.exchange.frames=110;o.hunter_action_frame=51
 o.distance=3.4
 select(c,o,"cTackle")

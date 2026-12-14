@@ -176,35 +176,6 @@ function D.point(c,o)
     return chosen
 end
 
--- A shorter swing is preferable to waiting through the entire shoulder.
--- For a post-roar strong tackle, Y commits to a true charge longer than
--- the recovery. B has a 30/42 pre-input/transition and lands in ~1.1s.
-function D.after_tackle(c,o,t,h,m)
-    if h~="cTackle" or not active(c,o) or not o.drawn or not o.exchange or not clear(o)
-        or o.hunter_motion_bank_id~=20 or o.hunter_motion_id~=217 or not o.hunter_action_frame
-        or o.hunter_action_frame<30 or o.hunter_action_frame>95 or c.charge_until
-        or (c.leap_from and c.leap_from==c.hunter_since) or (c.chain_attempts or 0)>0
-        or c.tackle_setup or c.offset_cast or o.exchange.reserve or (o.stamina_ratio or 0)<.22
-        or (o.health_ratio or 0)<.32 or o.gs_sensor_error then return end
-    local f=o.exchange.frames
-    if not f or f<81 or f>199 or not (m=="cRoar" or m=="cRoarShort" or m=="cRoarFly"
-        or o.exchange.stage=="recovery" or o.exchange.stage=="stagger" or o.exchange.stage=="topple") then return end
-    local p=D.point(c,o)
-    if not p or p.weak or p.d>6.45 or p.height>3.35 or p.d<1.3 then return end
-    if GS.chain(o,h)~="spirit" and f>130 and abs(p.rel)<33 and p.d<4.4 then return end
-    local bit=GS.measured(o,"leap")
-    if bit and not (bit.pre or bit.open) then return end
-    local delay=max(0,42-o.hunter_action_frame)/60
-    if not Ground.commit(o,t,"leap",delay) then return end
-    if abs(p.yaw)>21 or abs(p.rel)>136 or abs(p.rel)>67 and not o.focus_active
-        and (m~="cRoar" or abs(p.yaw)>17 or p.d>3.8) then return end
-    c.leap_from,c.next_chain,c.leap_request,c.leap_retry=c.hunter_since,t+.48,t,nil
-    Finish.request(c,o,t,"leap",p.kind)
-    o.duel={choice="shoulder_leap",part=p.kind,left=f,yaw=p.yaw,rel=p.rel}
-    return c:emit(t,.20,"secondary","leap before shoulder recovery closes",
-        {duration=.115,leap=true,forward=p.d>=3.9 and abs(p.yaw)<16})
-end
-
 function D.riposte(c,o,t,h,m,near,eta,ground,spark)
     local x=o.exchange
     if not (x and x.riposte and x.frames and x.frames>=81) or not active(c,o)
@@ -291,13 +262,12 @@ function D.horn(c,o,t,h,m)
     if not slash and not strong and not can_walk then return end
     local align=abs(p.yaw)<=24 and abs(p.rel)<=36
     if p.weak and c.melee_focus and o.focus_active and p.d<=5.70 and align and p.height>=-1 then
-        local bit=GS.measured(o,"focus_strike")
-        if not can_walk and (not bit or not (bit.pre or bit.open)) then return end
-        c.next_focus_strike=t+1.55
-        o.horn_line=p
-        o.duel={choice="horn_pierce",part=p.kind,left=o.exchange.frames,yaw=p.yaw}
-        return c:emit(t,.20,"focus_strike","pierce live horn from a legal recovery",
-            Finish.request(c,o,t,"pierce",p.kind))
+        local action,why=Finish.trigger(c,o,t,h,p.kind,"pierce live horn from a legal recovery")
+        if action then
+            o.horn_line=p
+            o.duel={choice="horn_pierce",part=p.kind,left=o.exchange.frames,yaw=p.yaw}
+        end
+        return action,why
     end
     local expect=cannon and slash and f>=208 and f<=276 and not p.weak
         and p.d<5.75 and abs(p.rel)<52 and abs(p.yaw)<44 and p.height>=-1
@@ -393,7 +363,10 @@ end
 -- stagger, native spirit bit, and more than four seconds of recovery.
 function D.critical(c,o,t,h,m)
     local x=o.exchange
-    if h~="cPenetrateSlashHighHitWeakGround" or m~="cDamageCriticalHit" or not active(c,o)
+    -- 5732fa L7953: a finished head wound also enters 537, the
+    -- native spirit buffer was visible at f89.
+    if not (h=="cPenetrateSlashHighHitWeakGround" or h=="cPenetrateSlashHighHitFinish")
+        or m~="cDamageCriticalHit" or not active(c,o)
         or not o.drawn or not x or x.stage~="stagger" or (x.frames or 0)<255
         or o.motion_bank_id~=3 or o.motion_id~=79 or (o.action_frame or 999)>48
         or o.hunter_motion_bank_id~=20 or o.hunter_motion_id~=537
@@ -402,7 +375,9 @@ function D.critical(c,o,t,h,m)
         or o.gs_sensor_error or not o.weak_damage_action or (o.health_ratio or 0)<.40
         or (o.head_age or 99)>.17 or (o.head_distance or 99)>5.65 then return end
     local bit=GS.measured(o,"spirit")
-    if bit and not (bit.open or bit.pre) and o.hunter_action_frame<94 and not o.storm
+    local transition=o.enemy_intent and o.enemy_intent.change_trigger
+        and not o.enemy_intent.change_requested and not o.enemy_intent.next_name and o.action_frame<=9
+    if bit and (not (bit.open or bit.pre) or transition) and o.hunter_action_frame<94 and not o.storm
         and not o.ground_escape and not o.beam_risk and (o.body_attack_shapes or 0)==0 then
         return nil,"wait for native critical charge buffer"
     end
@@ -435,37 +410,6 @@ function D.keep_on_fall(c,o,t,h,m)
         or o.max_charge or (o.charge_level or 0)>=3 then return end
     x.keep_on_fall=true
     return true
-end
-
--- A wound animation may outlive the actual stagger. At L6820 a small
--- roar replaced it while 537 still accepted both B and Y. Y went to 326
--- for nearly four seconds as the monster took off. Turn during the
--- remaining buffer, then take B only on actual leap permission.
-function D.pierce_exit(c,o,t,h,m)
-    if h~="cPenetrateSlashHighHitWeakGround" or m~="cRoarShort" or not active(c,o)
-        or not o.drawn or not clear(o) or o.motion_bank_id~=4 or (o.motion_id~=63 and o.motion_id~=64)
-        or o.hunter_motion_bank_id~=20 or o.hunter_motion_id~=537 or o.ground_events or o.beam_events
-        or not o.hunter_action_frame or o.hunter_action_frame<110 or o.hunter_action_frame>168
-        or c.pierce_follow==c.hunter_since or c.charge_until or c.leap_from==c.hunter_since
-        or o.weak_damage_action or o.gs_sensor_error or not o.exchange or o.exchange.reserve
-        or (o.health_ratio or 0)<.38 or (o.stamina_ratio or 0)<.24 then return end
-    local x=o.exchange
-    local bit=GS.measured(o,"leap")
-    local p=D.point(c,o)
-    if not bit or not bit.open or not p or p.d<1.4 or p.d>6.25 or p.height>3.35 then return end
-    if x.stage~="roar" or (x.frames or 0)<82 or not Ground.commit(o,t,"leap",0) then return end
-    if abs(p.yaw)>28 or abs(p.rel)>72 then
-        if abs(p.yaw)>110 then return end
-        if t<(c.pierce_turn or 0) then return nil,"keep focus through exposed head turn" end
-        c.pierce_turn=t+.077
-        return c:emit(t,.07,"turn","reacquire head after pierce",
-            {degrees=clamp(p.yaw*.8,-38,38),track_blade=true,blade_yaw=clamp(p.yaw*.8,-38,38)})
-    end
-    c.leap_from,c.next_chain,c.leap_request,c.leap_retry=c.hunter_since,t+.45,t,nil
-    Finish.request(c,o,t,"leap",p.kind)
-    o.duel={choice="pierce_leap",part=p.kind,rel=p.rel,left=x.frames}
-    return c:emit(t,.26,"secondary","leap from pierce before short roar ends",
-        {duration=.112,leap=true,forward=p.d>4.0 and abs(p.yaw)<18})
 end
 
 -- A real 237->216 route (84 ms in both local pad-independent trials).
@@ -511,7 +455,17 @@ function D.frontal(c,o,t,h,m,q,delay)
     if not (sweep or pass or hook) then return end
     local eta=q.entry or q.eta
     if eta and (eta>delay+.225 or eta<delay-.045) then return end
-    if not eta and not (sweep and q.tracks==q.total and f>=61 and f<=96 and q.gap and q.gap<3.5
+    -- be0595 L2194: centre-to-closest attack gap was still 4.38 m,
+    -- swept lower bound only .02 m. A roll ended before the wing arrived.
+    -- Use the guard already available in aim walk, after offset decisions.
+    local crossing=sweep and not eta and h=="cAimWalk" and o.move_action_enabled and delay<=.11
+        and f>=86 and f<=100 and q.state=="uncertain" and q.complete and q.total==16 and q.tracks==16
+        and q.activation and q.activation==q.danger_activation and q.at==o.body_attack_at and q.at
+        and t>=q.at and t-q.at<=.06 and not (q.overlap or o.body_attack_ambiguous or o.ground_events)
+        and o.gs_flags and not o.gs_flags.guard_locked and (q.lower or 9)<.27
+        and q.gap and q.gap>=3.5 and q.gap<=5 and (q.closing_speed or 0)>9
+        and abs(o.facing_bearing_deg)<=34 and abs(q.angle or 180)<68
+    if not eta and not crossing and not (sweep and q.tracks==q.total and f>=61 and f<=96 and q.gap and q.gap<3.5
         and (q.closing_speed or 0)>2) then return end
     if q.flank and abs(q.impact_angle or q.angle or 180)>76 then return end
     -- d1bf55 L466..472. RT at f63 lasted .40 s before contact,
@@ -536,6 +490,7 @@ function D.frontal(c,o,t,h,m,q,delay)
     local hold=sweep and clamp((117-f)/61+.115,.39,.86) or max(.38,(eta or .23)+.25)
     c.guard_until,c.next_evade,c.evaded,c.body_reacted=t+hold,t+.32,true,true
     o.duel={choice="face_block",yaw=o.facing_bearing_deg,entry=eta,hold=hold,set=q.danger_set}
+    if crossing then o.duel.crossing_gap=q.lower end
     return c:emit(t,.095,"guard","block crossing attack from facing stance",{duration=hold+.045})
 end
 

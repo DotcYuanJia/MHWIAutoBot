@@ -38,6 +38,23 @@ assert(q.tracks==2 and q.complete and q.closest==1 and q.danger_index==2)
 assert(q.state=="intercept" and math.abs(q.entry-.1465)<.002)
 -- Even a roll has too little physical travel time. Do not claim i-frames.
 assert(q.angle==0 and #q.roll.routes==8 and #q.walk.routes==8 and not q.roll.clear)
+do
+    local lite=obs(b)
+    local function evaluate()return F.predict(b,lite,b.at,V.hint(lite,b.at),true) end
+    local v=evaluate()
+    assert(not v.walk and not v.roll and v.entry==q.entry and v.eta==q.eta)
+    assert(not lite.hit_volumes and lite.hurt_pose.hunter[1][8]==1)
+    local walk=P.route(v,"walk")
+    assert(not v.roll and walk.clear==q.walk.clear and walk.sector==q.walk.sector)
+    assert(walk.margin==q.walk.margin and not walk.routes)
+    local roll=P.route(v,"roll")
+    assert(roll.sector==q.roll.sector and roll.margin==q.roll.margin)
+    assert(P.route(v,"roll")==roll)
+    local old=evaluate()
+    evaluate()
+    assert(not F.route(old,"roll"),"a previous observation cannot use a different pose")
+    F.reset()
+end
 assert(P.read(o,1.04)==q and P.read(o,1.13)==nil)
 assert(P.choose(o,q,"cIdle",.11,false)=="guard")
 assert(P.choose(o,q,"cIdle",.11,true)==nil)

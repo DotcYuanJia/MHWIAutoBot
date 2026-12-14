@@ -43,11 +43,12 @@ def describe(order):
     return " ".join(fields)
 
 
-def replay(path, times, root=ROOT, observe=None):
+def replay(path, times, root=ROOT, observe=None, prepare=None):
     from lupa.lua54 import LuaRuntime
     lua = LuaRuntime()
     lua.globals().project = root.resolve().as_posix()
-    lua.execute('package.path=project.."/?.lua;"..package.path')
+    # Never fill a missing archived module from the candidate checkout.
+    lua.execute('package.path=project.."/?.lua"')
     new = lua.eval('function(backend) return require("orange.combat").new({input_backend=backend}) end')
     decide = lua.eval("""function(bot, o, now)
         local i, reason = bot:step(o,now)
@@ -57,12 +58,13 @@ def replay(path, times, root=ROOT, observe=None):
     session = last = None
     count = 0
     rows = []
-    for line in path.open(encoding="utf-8-sig"):
+    for lineno,line in enumerate(path.open(encoding="utf-8-sig"),1):
         try:
             r=json.loads(line)
         except json.JSONDecodeError:
             if not line.endswith("\n"):break
             raise
+        r["line"]=lineno
         o = r.get("obs") or {}
         if not (r.get("foreground") and r.get("phase") in ("hunt","travel")
                 and r.get("observed_at") is not None and o.get("target_found")
@@ -84,9 +86,12 @@ def replay(path, times, root=ROOT, observe=None):
                       "early_draw","rail_timing","gs_plan","gs_route","gs_clock","gs_chain","hit_route",
                       "offset_declined","beam_risk","storm","storm_result","finisher_result","strike_exposure",
                       "exchange","rey_forecast","rey_readback","rey_tempo","rey_selection","early_chain","rescue_deferred",
-                      "rey_attention","strike_plan"):
+                      "rey_attention","strike_plan","air_rail","weak_leap","field_route","front_read","approach_cost","jab_recovery",
+                      "rear_attack","decision_stage","decision_change","prediction_hint","chain_hint"):
             o.pop(field, None)
         live=lua.table_from(o,recursive=True)
+        if prepare:
+            prepare(lua, live, r["observed_at"])
         action,reason = decide(bot,live,r["observed_at"])
         if observe:
             observe(r,action,reason,live)

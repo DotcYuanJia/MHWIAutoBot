@@ -18,7 +18,12 @@ local function contact(hit, proof)
     local head = owner:call("get_Transform"):call("getJointByName", "Head")
     if not head then return end
     local p, h = hit:call("get_Position"), head:call("get_Position")
-    if p and h then proof.head_error = math.sqrt((p.x-h.x)^2+(p.y-h.y)^2+(p.z-h.z)^2) end
+    if p and h then
+        proof.head_error = math.sqrt((p.x-h.x)^2+(p.y-h.y)^2+(p.z-h.z)^2)
+        if sleep_hit==proof and proof.head_error<60 then
+            proof.contact_from_head={x=p.x-h.x,y=p.y-h.y,z=p.z-h.z}
+        end
+    end
     for _,method in ipairs({"get_DamageJointA","get_DamageJointB"}) do
         local joint = hit:call(method)
         if joint then

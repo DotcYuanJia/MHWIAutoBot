@@ -4,9 +4,9 @@
 
 An offline solo hunting bot for **Monster Hunter Wilds** on Steam. One Great Sword hunter and a Palico handle the quest from acceptance to carving, rewards and return to camp.
 
-**A Silent Flash · Arch-Tempered Rey Dau · 18:30.40 · Zero faints** · [Tested build](https://github.com/DotcYuanJia/MHWIAutoBot/commit/20bca911998cb9a5fed4af51aae50c32855328b8)
+**A Silent Flash · Arch-Tempered Rey Dau · 17:59.63 · Zero faints**
 
-The bot now uses a virtual Xbox controller by default. It adjusts position for paired wing sweeps and returning glides, then chooses an offset, guard or follow-up. Later guard and charge adjustments have only been tested offline.
+The hunter moves toward aerial cannon landings, uses Focus Slash: Perforate on exposed weak points and wounds, and aims the last hit of True Charged Slash at a sleeping target. Combat decisions now run in separate Lua stages.
 
 <p align="center">
   <img src="docs/media/rey-roar-tackle.gif" width="49%" alt="Tackle through a roar" />
@@ -32,6 +32,8 @@ Open `Start Hunt.cmd`, enter a quest ID or press Enter for `600100`, then switch
 
 For keyboard and mouse, skip ViGEmBus and the first command. Start with `python bot.py run --quest 600100 --input keyboard`.
 
+The default quest is `600100`. Other quests do not have the same level of combat tuning.
+
 <details>
 <summary>Other commands and offline tests</summary>
 
@@ -51,4 +53,4 @@ python -B -X utf8 tests/run_lua.py
 
 </details>
 
-Earlier clips · [Roar](docs/media/roar-tackle.gif) · [Roll](docs/media/claw-bite.gif) · [Fireballs](docs/media/fire-dodge.gif) · [Distribution notice](NOTICE.md)
+[Distribution notice](NOTICE.md)

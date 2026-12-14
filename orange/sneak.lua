@@ -1,5 +1,5 @@
--- One optional opening sneak attack. Use the ordinary interaction only when
--- both the monster and the hunter's sight controller identify the opportunity.
+-- One optional sneak on the assigned target. The gamepad may try the
+-- ordinary interaction on the final rear approach before the icon appears.
 local Sneak={}
 Sneak.__index=Sneak
 
@@ -48,14 +48,14 @@ function Sneak.observe(browser,hunter,obs,facing,matrix,now)
         local t=obs.target_position
         if not xyz(icon) or not xyz(t) or (icon.x-t.x)^2+(icon.y-t.y)^2+(icon.z-t.z)^2>625 then icon=nil end
         probe={at=now,uid=obs.target_unique_index,mission=obs.quest_id,eligible=allowed,
-            sight_match=ray_match,combat_player=invoke(browser,"get_IsCombatPl"),
+            sight_match=ray_match,other_target=ray and not ray_match or nil,combat_player=invoke(browser,"get_IsCombatPl"),
             combat_monster=invoke(browser,"get_IsCombatEm"),
             icon=icon and {x=icon.x,y=icon.y,z=icon.z} or nil}
         next_read=now+0.08
     end
     local p,t=obs.player_position,obs.target_position
     local s={uid=probe.uid,at=probe.at,eligible=probe.eligible,sight_match=probe.sight_match,
-        combat_player=probe.combat_player,combat_monster=probe.combat_monster}
+        combat_player=probe.combat_player,combat_monster=probe.combat_monster,other_target=probe.other_target}
     obs.sneak=s
     if not xyz(p) or not xyz(t) then return end
     s.target_bearing=direction(matrix,p,probe.icon or t)
@@ -105,6 +105,11 @@ function Sneak:step(obs,now)
     if self.finished then return result(false,r.state) end
     if obs.playing~=true or obs.loading or obs.ending or obs.success or obs.failed then return result(false,"outside_opening") end
     if self.uid and obs.target_unique_index~=self.uid then return stop("opening_target_lost") end
+    if self.early_at and not self.sent_at and (stealth(obs.hunter_action_name)
+        or stealth(obs.last_hit_action) and finite(obs.last_hit_time) and obs.last_hit_time>=self.early_at) then
+        self.sent_at=self.early_at
+        r.early_confirmed=true
+    end
     if self.sent_at then
         if stealth(obs.hunter_action_name) then r.executed=true end
         if stealth(obs.last_hit_action) and finite(obs.last_hit_time) and obs.last_hit_time>=self.sent_at then
@@ -141,6 +146,38 @@ function Sneak:step(obs,now)
     local pad=self.pad and obs.quest_id==450 and obs.target_id==23
         and obs.target_profile=="rey_dau" and obs.target_legendary==2
     local expired=now>=self.transit_deadline or self.deadline and now>=self.deadline
+    -- 5732fa: already 6.1 m from the root and facing the rear, with a
+    -- 140 ms wait for the sight accessor. Keep the left stick engaged.
+    -- One early edge only, never on a different target. A later native
+    -- confirmation may issue one retry if the animation did not begin.
+    -- ca85c7: on the straight run-in the native prompt followed at 9.5 m.
+    -- Only extend the estimate when following a walking, eligible back.
+    local move=(obs.action_name or ""):match("([%w_]+)$")
+    local tracking=(move=="cWalk" or move=="cSearch" or move=="cSmellSearchMin")
+        and s.eligible==true and finite(obs.head_facing_player_deg) and obs.head_facing_player_deg>=150
+        and finite(s.target_bearing) and math.abs(s.target_bearing)<=9
+    if pad and not self.early_at and obs.mounted==false and obs.drawn==false
+        and obs.move_action_enabled==true and not (obs.item_pending or obs.slinger_aim_active
+            or obs.aim_active or s.other_target or s.sight_match==true or self.saw_foot_prompt)
+        and s.behind==true and now-s.at<=.15 and (obs.head_age or 1)<=.16
+        and finite(obs.head_facing_player_deg) and obs.head_facing_player_deg>=126
+        and finite(s.target_bearing) and math.abs(s.target_bearing)<=20
+        and finite(s.rear_distance) and s.rear_distance<=(tracking and 7.2 or 5.25) and obs.distance>=1.5
+        and obs.distance<=(tracking and 9.95 or s.eligible and 7.8 or 5.8) and now<self.transit_deadline+5
+        and xyz(obs.player_position) and xyz(obs.target_position)
+        and math.abs(obs.player_position.y-obs.target_position.y)<3.2 then
+        local h=(obs.hunter_action_name or ""):match("([%w_]+)$")
+        if h=="cRun" or h=="cRunStop" or h=="cDash" or h=="cWalk" or h=="cIdle"
+            or h=="cPorterDismountLandMoving" and obs.hunter_motion_bank_id==57
+                and obs.hunter_motion_id==22 and (obs.hunter_action_frame or 0)>=11 then
+            self.early_at,self.next_input=now,now+.107
+            r.at,r.uid,r.attempts,r.early_distance=now,s.uid,1,obs.distance
+            r.prompt_geometry="rear_approach"
+            return result(true,"early_rear_sneak",{action="sneak_attack",duration=.09,
+                rear_approach=true,move_yaw=s.target_bearing})
+        end
+    end
+    if self.early_at and now-self.early_at<.125 then return result(true,"wait_for_sneak_input_edge") end
     -- e6c607 and a8f64d: ordinary travel overtook the walking target
     -- after the opener timed out. Keep listening for a real rear prompt
     -- during the run-in, without ever delaying the ordinary draw.
@@ -200,7 +237,7 @@ function Sneak:step(obs,now)
     if self.saw_foot_prompt and s.eligible==false then return stop("sneak_eligibility_lost") end
     if prompt and obs.move_action_enabled==true then
         self.sent_at=now
-        r.at,r.uid,r.attempts=now,s.uid,1
+        r.at,r.uid,r.attempts=now,s.uid,self.early_at and 2 or 1
         r.prompt_geometry=head_rear and "king_rey_close_head_rear" or (s.behind and "rear" or "native_only")
         return press("use_confirmed_sneak","sneak_attack",0.09)
     end

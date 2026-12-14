@@ -417,19 +417,39 @@ function W.ready(c,o,t,m,h)
             face_step=not not simple,wing_step=true,sprint=not simple and d>17})
 end
 
+-- In 5732fa the head thrust was perfectly blocked at the transition
+-- to the first wing. Clip 129 permits an offset at f10 -> f32, but
+-- 338 needs 72 more frames before 476 can swing. Never use 474's clock.
+local function guard_link(c,o,t,m,h)
+    local p=c.jab_sweep
+    if not p or h~="cGuardReaction_Tech" or o.hunter_motion_bank_id~=20 or o.hunter_motion_id~=129
+        or not o.drawn or not o.guard_active or not o.just_guard_action or not o.gs_flags
+        or o.gs_flags.guard_locked or not o.hunter_action_frame or o.hunter_action_frame<10
+        or o.hunter_action_frame>26 or not o.rey_tempo or o.rey_tempo.previous~="cStungun"
+        or o.rey_tempo.serial~=p.serial or p.uid~=o.target_unique_index or p.owner~=o.target_object_address
+        or m~=p.move or t<p.at or t-p.at>.46 or not ground[m] or ground[m][4]~="sweep"
+        or o.motion_bank_id~=50 or o.motion_id~=ground[m][1] or o.action_frame>25 or o.ground_events
+        or o.beam_events or not o.rey_attention or o.rey_attention.player~=true
+        or (o.health_ratio or 0)<.72 or (o.stamina_ratio or 0)<.51 then return end
+    local bit=Plan.measured(o,"offset")
+    if bit and bit.index==56 and (bit.open or bit.pre) then return (32-o.hunter_action_frame)/60 end
+end
 function W.route(c,o,t,m,h,delay)
+    local tech=guard_link(c,o,t,m,h)
     if not W.owns(c,o,m) or not h or short(o)~=h or c.offset_cast or c.tackle_setup or c.charge_until
         or c.block_carry or (c.move_started and c.offset_tried_at==c.move_started)
         or (o.health_ratio or 0)<.51 or (o.stamina_ratio or 0)<.31 or o.drawn~=false and not o.gs_flags
-        or o.guard_active or o.gs_sensor_error or o.body_attack_read_error or o.ground_sensor_error
+        or o.guard_active and not tech or o.gs_sensor_error or o.body_attack_read_error or o.ground_sensor_error
         or o.ground_escape or o.rail_escape or o.storm or o.rey_spark_frame or o.beam_risk
         or o.item_pending or o.slinger_aim_active or (o.body_attack_shapes or 0)>0
         or o.hit_forecast and (o.hit_forecast.eta or o.hit_forecast.entry)
-        or pending(o) or (c.guard_until or 0)>t then return end
+        or pending(o) or not tech and (c.guard_until or 0)>t then return end
     local q=W.read(o,m)
     if not q or q.left<.96 or q.left>2.85 then return end
     o.wing_plan=q
     local inside=permitted(o,q)
+    if tech and (not inside or abs(q.yaw)>35 or abs(q.rel)>46 or q.range>10.4
+        or q.left<tech+1.615 or q.left>2.12) then q.block="post_guard_timing";return end
     local outer=not inside and q.theta and o.motion_bank_id==50 and q.left>=1.69 and
         Attention.player(o)==true and abs(q.yaw)<70 and abs(q.theta)<72 and abs(q.dy)<3.45 and
         (q.set==2 and q.range>=12.9 and q.range<16.4 or q.mode=="jump" and q.range>16.5 and q.range<20)
@@ -473,6 +493,7 @@ function W.route(c,o,t,m,h,delay)
     end
     if o.drawn~=true or not o.gs_flags then q.block="no_draw_state";return end
     local buffer,kind=lag(o,h,delay)
+    if tech then buffer,kind=tech,"guard_338" end
     local linked=kind=="direct" and h=="cAttackToWalk" and o.hunter_motion_id==341
     local offaxis=abs(q.yaw)>43 or abs(q.rel)>(linked and 53 or 47)
     local spare=q.left-(buffer or 0)
@@ -499,6 +520,7 @@ function W.route(c,o,t,m,h,delay)
         then q.block="first_discharge";return end
     if c.last_input=="attack" and t-(c.last_input_at or 0)<.18 then q.block="prior_button";return end
     a.armed=true
+    if tech then c.guard_until,c.jab_sweep=nil,nil end
     c.offset_tried_at=c.move_started
     local cast={uid=a.uid,owner=a.actor,move=m,follow=q.follow,serial=a.serial,started=t,
         wing=q.mode,side=q.side,set=q.set,ack=t+buffer+.39,release=t+hold,finish=t+hold+1.015,

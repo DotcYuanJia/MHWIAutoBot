@@ -108,7 +108,7 @@ do
     o.action_frame=286
     assert(not horn(),"clip time alone is no weak point")
     o.aim_candidates[2]={kind="active_head",distance=3.1,bearing_deg=5,height=1.4,age=.1}
-    o.gs_tracks.focus_strike={source="bits",pre=true,open=false}
+    o.gs_tracks.focus_strike={source="bits",index=54,pre=true,open=false}
     c.melee_focus,o.focus_active=true,true
     o.aim_candidate_uid=7;assert(not horn())
     o.aim_candidate_uid=4

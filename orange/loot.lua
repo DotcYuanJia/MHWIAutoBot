@@ -36,8 +36,8 @@ local modes = named("app.cGUIPartsReward.MODE", "REWARD JUDGE")
 local phases = named("app.GUIFlowQuestResult.STATE", "START SEAMLESS_REWARD SEAMLESS_JUDGE SEAMLESS_RESULT_LIST SEAMLESS_CONTRIBUTION FIX_REWARD FIX_JUDGE FIX_RESULT_LIST FIX_RESULT_CONTRIBUTION")
 local notices = named("app.GUINotifyWindowDef.ID", "RefItem_0021_00_0 GUI070000_DLG00 GUI070000_DLG01 GUI070000_DLG02")
 
-function Loot.new(goal)
-    return setmetatable({goal=goal,report={carve_requests=0, carve_animations=0, claims={}}, next_input=0,
+function Loot.new(goal,backend)
+    return setmetatable({goal=goal,backend=backend,report={carve_requests=0, carve_animations=0, claims={}}, next_input=0,
         next_lookup=0, page_attempts=0}, Loot)
 end
 
@@ -71,6 +71,38 @@ local function steer(p, q)
     return d, math.deg(math.atan(fx*z-fz*x, fx*x+fz*z)),flat,y
 end
 
+-- View is also the map key. Limit it to the verified post-clear timer
+-- of our own offline hunt. Keep phase "loot" while holding, since the
+-- quest_end transition deliberately neutralizes every controller input.
+function Loot:skip(now,obs,done,available)
+    local r=self.report
+    local elapsed,limit=r.return_timer,r.return_limit
+    if self.backend~="gamepad" or self.goal.asset_id~="600100"
+        or obs.quest_id~=450 or not (self.uid or self.address) or obs.playing~=false
+        or obs.failed or obs.result or obs.ending or not elapsed or not limit
+        or limit<40 or elapsed<0 or limit-elapsed<2.4 then return end
+    if self.skip_until and now<self.skip_until then
+        return "loot","Keep View held until post-clear transition"
+    end
+    if not r.camera_tap and elapsed>=.35 and elapsed<1.7 and available==false
+        and r.carve_requests==0 and not done then
+        r.camera_tap=elapsed
+        return "loot","Skip the slaying camera",{action="quest_skip",mode="camera",duration=.095}
+    end
+    if obs.hunter_action_name~="app.PlayerCommonAction.cIdle" or obs.move_action_enabled~=true
+        or obs.drawn~=false or obs.mounted~=false or elapsed<6 or now<self.next_input
+        or not (done==true or available==false and r.carve_animations>=3 and r.carve_requests>=3)
+        or r.carve_animations<1 then self.exhausted_at=nil;return end
+    self.exhausted_at=self.exhausted_at or now
+    if now-self.exhausted_at<.48 or (r.return_holds or 0)>=2
+        or r.skip_at and elapsed-r.skip_at<3.25 then return end
+    r.return_holds,r.skip_at=(r.return_holds or 0)+1,elapsed
+    r.skip_proof=done and "exhausted" or "three_and_disabled"
+    self.skip_until=now+1.79
+    return "loot","Return after confirmed carving",
+        {action="quest_skip",mode="return",duration=1.6,carved=r.carve_animations,proof=r.skip_proof}
+end
+
 function Loot:carve(now, obs, gui, director)
     local r = self.report
     if obs.success ~= true or obs.loading or call(gui, "isOpenFullScreenUI") ~= false then
@@ -92,6 +124,9 @@ function Loot:carve(now, obs, gui, director)
     local harvest = call(call(call(info, "get_Context"), "get_Em"), "get_Hagitori")
     local done = prop(harvest, "get__IsPopCompleted", "_IsPopCompleted")
     r.at_least_one_carve = call(harvest, "get_IsDoneHagirotiOnce")
+    local available=call(browser,"get_IsEnableHagitori")
+    local phase,detail,key=self:skip(now,obs,done,available)
+    if phase then return phase,detail,key,r end
     if done == true then
         r.carving = "exhausted"
         return "quest_end", "Carving exhausted on the assigned carcass", nil, r
@@ -103,7 +138,7 @@ function Loot:carve(now, obs, gui, director)
         return "loot", "Carving the assigned carcass", nil, r
     end
     self.was_carving = false
-    if call(browser, "get_IsEnableHagitori") ~= true or obs.move_action_enabled ~= true then
+    if available ~= true or obs.move_action_enabled ~= true then
         return "quest_end", "Waiting for carving and hunter movement to become available", nil, r
     end
     local ctrl = call(call(harvest, "get_InteractManager"), "get_InteractController")

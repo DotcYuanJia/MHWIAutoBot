@@ -241,7 +241,7 @@ def metrics(path):
         "纵斩有命中回读 / 观察到完整动作":stroke("cVerticalSlash"),
         "强蓄力斩有命中回读 / 观察到完整动作":stroke("cStrongVerticalSlash"),
         "真蓄力末段有命中回读 / 观察到完整动作":stroke("cSpiritVerticalSlash2"),
-        "飞身跃入斩有命中回读 / 观察到完整动作":stroke("cSpiritSideSlash"),
+        "历史飞身横扫有命中回读 / 观察到完整动作":stroke("cSpiritSideSlash"),
         "肩撞有命中回读 / 观察到完整动作":stroke("cTackle"),
         "精防回调 / 普通格挡回调 / 肩撞霸体":f"{contact['精防双证据']} / {contact['普通格挡']} / {contact['肩撞霸体']}",
         "12 米内精防后 2.6 秒内打中 / 近身精防":f"{counts['reply']} / {counts['tech_close']}",

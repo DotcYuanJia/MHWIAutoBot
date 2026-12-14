@@ -27,6 +27,36 @@ local function change(c,o,h,id,f)
     o.hunter_action_name,o.hunter_motion_id,o.hunter_action_frame="app.Wp00Action."..h,id,f
 end
 
+do
+    -- Only a predicted head thrust actually followed by its first wing
+    -- and a live, unlocked perfect guard can use the long 338 opener.
+    local m="cSlashLeftDouble"
+    local function link()
+        local c,o=sample("cGuardReaction_Tech",129,17)
+        o.action_frame=7
+        o.just_guard_action,o.guard_active=true,true
+        o.gs_tracks.offset={index=56,pre=true,open=false,source="bits"}
+        o.rey_tempo.previous="cStungun"
+        c.jab_sweep={at=9.84,serial=1,move=m,uid=22,owner="monster A"}
+        return c,o
+    end
+    local c,o=link()
+    local i=route(c,o,m)
+    assert(i and i.action=="offset" and o.wing_plan.route=="guard_338")
+    assert(not c.jab_sweep and not route(c,o,m,10.1))
+    for _,k in ipairs({"late","locked","different","unread","no_prior","not_targeted","storm"}) do
+        c,o=link()
+        if k=="late" then o.action_frame=24
+        elseif k=="locked" then o.gs_flags.guard_locked=true
+        elseif k=="different" then o.rey_tempo.serial=2
+        elseif k=="unread" then o.gs_tracks.offset=nil
+        elseif k=="no_prior" then c.jab_sweep=nil
+        elseif k=="not_targeted" then o.rey_attention.player=false
+        elseif k=="storm" then o.storm={} end
+        assert(not route(c,o,m),k)
+    end
+end
+
 for _,row in ipairs({
     {"cSlashLeftDouble",179,86,1},{"cSlashRightDouble",180,87,-1},
     {"cToSlashLeftDoubleSecond",180,87,-1},{"cToSlashRightDoubleSecond",179,86,1}

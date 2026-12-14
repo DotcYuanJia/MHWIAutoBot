@@ -1,6 +1,7 @@
 -- Mirror calibration/rey_branches.py. A *forecast* is a prior for the
 -- next attack. The time to a change is NOT time left until a collision.
 local model=require("orange.rey_branches")
+local Evidence=require("orange.policy.evidence")
 local R={}
 local function family(m) return model.family[m] or m end
 local function valid(o)
@@ -64,7 +65,7 @@ local function sample(o,s,k,rule,t)
     end
     return {at=t,frame=f,family=k,prev=features.prev,horizontal=features.distance,rage=features.rage,
         first=node.next,second=node.second,votes=node.votes,votes2=node.votes2,count=node.count,sources=node.sources,
-        lead=node.lead,source="prior",reliable=node.sources>=3 and node.count>=12 and node.votes/node.count>=.70}
+        lead=node.lead,source="prior",reliable=Evidence.supported(node.votes,node.count,node.sources)}
 end
 local function observed_rate(s,o,dt)
     local old=s.frame
@@ -107,9 +108,9 @@ function R.observe(c,o,t,move)
         previous=s.prev,serial=s.serial}
     s.time,s.frame,s.bank,s.id=t,o.action_frame,o.motion_bank_id,o.motion_id
     local q=o.enemy_intent
-    if q and (q.change_requested or q.next_name or q.end_requested) then
-        local m=q.next_name and q.next_name:match("^app%.Em0156_00Action[%.%+](c[%w_]+)$")
-        if m and q.change_requested and q.sample_at and t>=q.sample_at and t-q.sample_at<=.11 then
+    if Evidence.changing(q) then
+        local m=Evidence.request(q,t)
+        if m then
             o.rey_forecast={at=t,family=k,first=family(m),source="requested",reliable=true,lead=0}
         end
         return

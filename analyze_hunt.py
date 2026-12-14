@@ -547,7 +547,7 @@ def execution_review(rows):
         if r.get("dispatch")=="sent":
             if a=="guard" and cmd.get("storm_guard"):count["storm_sent"]+=1
             if a=="secondary" and cmd.get("leap"):count["leap"]+=1
-            if a=="focus_strike":count["pierce"]+=1
+            if a=="focus_strike":count["finish" if cmd.get("wound_finish") else "pierce"]+=1
             if o.get("early_chain"):count["early_chain"]+=1
             if o.get("early_draw"):count["early_draw"]+=1
             if o.get("approach_prediction"):count["steered"]+=1
@@ -619,9 +619,10 @@ def execution_review(rows):
                          f"普通格挡反应 {count['storm_guarded']} 次，仅举剑 {count['storm_stance_only']} 次，"
                          f"受击中断 {count['storm_interrupted']} 次。上捞后精防 {count['post_perfect']} 次。"
                          "只描述窗口内的反应，无法排除同时接触的其他伤害。")
-        if count["leap"] or count["pierce"]:
-            lines.append(f"- 飞身跃入横扫斩请求 {count['leap']} 次，确认命中 {count['leap_contact']} 段，随后硬直 {count['leap_reaction']} 段。"
-                         f"集中贯穿斩输入 {count['pierce']} 次，确认命中 {count['pierce_contact']} 段，随后硬直 {count['pierce_reaction']} 段。"
+        if count["leap"]:
+            lines.append(f"- 历史飞身横扫请求 {count['leap']} 次，确认命中 {count['leap_contact']} 段，随后硬直 {count['leap_reaction']} 段。")
+        if count["pierce"] or count["finish"]:
+            lines.append(f"- 集中贯穿斩输入 {count['pierce']} 次，追加 {count['finish']} 次，确认命中 {count['pierce_contact']} 段，随后硬直 {count['pierce_reaction']} 段。"
                          "同一段可能包含补按或多次命中。")
         if shots:
             text=(f"- 近身雷炮发射事件 {len(shots)} 次，读到地形接触坐标 {sum(bool(s.get('contact')) for s in shots.values())} 次。")
@@ -631,6 +632,29 @@ def execution_review(rows):
                       f"识别并派发离线提示关闭 {count['notices']} 次。",
                       f"- 序号跳过 {count['skips']} 帧，传感器报错 {count['error']} 条。缺帧可能来自状态发布或采样间隔，不能据此推算漏按键数。"])
     return lines,sharp
+
+
+def decision_counts(rows):
+    """Attribute a chosen hold separately from a later adapter replacing the key."""
+    stages=collections.Counter()
+    holds=collections.Counter()
+    changes=collections.Counter()
+    advisory=collections.Counter()
+    for r in rows:
+        o=obs(r)
+        if r.get("phase")!="hunt" or not r.get("foreground") or not o.get("decision_stage"):
+            continue
+        stage=o["decision_stage"]
+        stages[stage]+=1
+        if not (r.get("intent") or r.get("item_request")):
+            holds[stage]+=1
+        change=o.get("decision_change")
+        if change:
+            changes[(change.get("from"),change.get("to"))]+=1
+        x=o.get("exchange") or {}
+        if x.get("advice"):
+            advisory[x["advice"]]+=1
+    return dict(stages=stages,holds=holds,changes=changes,advisory=advisory)
 
 
 def summarize(path, seconds):
@@ -722,6 +746,7 @@ def summarize(path, seconds):
             receipts[t]=sharp[round(t,3)]
     final_obs = [obs(row) for row in rows if sighting(row)]
     return dict(name=path.stem, opening=opening, wakes=wakes, king=king, quest=rows[start].get("quest"), moves=move_samples(rows), flashes=list(flash_samples(rows)),
+                version=rows[0].get("runtime_version"), policy=decision_counts(rows),
                 reactions=list(reaction_samples(rows)), forecasts=forecast_results(rows),execution=execution,
                 target_start=final_obs[0]["target_hp"], target_last=final_obs[-1]["target_hp"],
                 hit_count=max((o.get("hit_count") or 0 for o in final_obs), default=0),
@@ -760,6 +785,10 @@ def report(paths, seconds):
                          if full["callback_time"]>0 else "缺少可比较的前台主猎人伤害回调。")
         lines += [f"**{goal.get('title', '无言的闪光')}** · {latest['name']} · {outcome}", "",
                   f"目标血量从 {latest['target_start']:.1f} 到最后读数 {latest['target_last']:.1f}。"+damage_line]
+        version=latest.get("version")
+        if version:
+            mode="按需评分" if version.get("lean") else "标准记录"
+            lines.extend(["",f"运行版本　Lua `{version.get('lua') or '未知'}` · 控制器 `{version.get('host') or '未知'}` · {mode}"])
         if latest.get("trial_stop"):
             reason=latest["trial_stop"]
             stop={"contact budget reached":"已达到接敌时限","no contact within travel budget":"赶路超时",
@@ -777,6 +806,20 @@ def report(paths, seconds):
             for mode, claim in (loot.get("claims") or {}).items():
                 label = "鉴定" if mode == "JUDGE" else "任务奖励"
                 lines.append(f"{label}共 {claim.get('initial', '未知')} 栏，待领取 {claim.get('remaining', '未知')} 栏。")
+        policy=latest.get("policy") or {}
+        if policy.get("stages"):
+            lines.extend(["","### 战斗决策归属","",
+                          "统计前台交战采样。未发新指令可能是保持按键或等待动作解锁，不能直接换算为浪费时间。","",
+                          "| 决策阶段 | 采样 | 未发新指令 |","|---|---:|---:|"])
+            for kind,n in policy["stages"].most_common():
+                lines.append(f"| `{kind}` | {n} | {policy['holds'][kind]} |")
+            changes=policy["changes"]
+            aim=changes["hold","blade_aim"]
+            lines+=["",f"末端修正中，{aim} 条是在保持时补充镜头或刀向跟踪，"
+                     f"另有 {sum(changes.values())-aim} 条改变了其他动作类型。"
+                     f"弱预测只作提示的采样共 {sum(policy['advisory'].values())} 条。"]
+            if changes:
+                lines+=[""," · ".join(f"`{a} → {b}` {n}" for (a,b),n in changes.most_common(8))]
         if latest["execution"]:lines+=["",*latest["execution"]]
         attempted, matched, leads = latest["forecasts"]
         if attempted:

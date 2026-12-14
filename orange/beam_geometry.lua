@@ -294,6 +294,38 @@ function B.route(o,now,move,release)
     info.sector,info.scores=best,scores
     return best
 end
+-- 32add4 L6318..30. All eight directions remained deep in the child
+-- sphere, and the sideways roll expired before the delayed contact.
+-- Reserve the longer sprint escape for a grounded, sheathed critical
+-- situation. Do not convert ordinary lateral clearances into dives.
+function B.deep_escape(c,o,t,h,m)
+    local q=o.beam_risk
+    if m~="cToRailgunAttack" or not q or q.family~="large" or not c.config
+        or c.config.input_backend~="gamepad" or o.quest_id~=450 or o.target_id~=23
+        or o.target_profile~="rey_dau" or o.target_legendary~=2 or o.weapon_type~=0
+        or not o.target_found or not o.target_unique_index or o.beam_uid~=o.target_unique_index
+        or not o.in_combat or o.mounted~=false or o.drawn~=false or o.motion_bank_id~=50
+        or not o.motion_id or o.motion_id<163 or o.motion_id>166 or o.item_pending
+        or not o.move_action_enabled or not (h=="cDash" or h=="cRunStop" or h=="cRun")
+        or o.damage_action or o.prone or o.storm or o.ground_escape or o.slinger_aim_active
+        or (o.stamina or 0)<40 or (o.health_ratio or 1)>.57 or not o.bearing_deg or not o.facing_bearing_deg
+        or not q.lead or q.lead<.037 or q.lead>.37 or not q.sector or not q.scores or #q.scores~=8
+        or q.stage~="warning" or q.source~="terrain" or (q.age or 1)>.64
+        or q.count~=2 or (q.gap or 0)>-2.5 or t<(c.next_evade or 0) or c.evaded then return end
+    for _,v in ipairs(q.scores) do if v> -2.35 then return end end
+    local side=o.facing_bearing_deg<0 and 1 or -1
+    local yaw=(o.bearing_deg+side*147+180)%360-180
+    if q.lead>.128 then
+        q.response="run_for_dive"
+        return c:emit(t,.052,"strafe","run away from an enclosed ground beam",
+            {move_yaw=yaw,sprint=true,duration=.187})
+    end
+    if h~="cDash" or abs(o.facing_bearing_deg)<105 then return end
+    q.response="dive"
+    c.evaded,c.next_evade=true,t+.78
+    return c:emit(t,.27,"dodge","sprint dive through enclosed ground beam",
+        {move_yaw=yaw,dive=true,duration=.218})
+end
 function B.ride(o,now,move)
     if not o.mounted or o.motion_bank_id~=50 then return end
     local k=release_key[move]

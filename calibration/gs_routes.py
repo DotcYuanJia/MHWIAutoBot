@@ -174,9 +174,7 @@ def build():
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--check",action="store_true")
-    p.add_argument("--sessions",nargs="+",help="Training folders under calibration/runs, with the bit-index check last")
     a=p.parse_args()
-    if a.sessions:TRAIN=tuple(a.sessions)
     md,doc=build()
     outputs={HERE/"大剑输入与取消全表.md":md,HERE/"gs_verified_routes.json":json.dumps(doc,ensure_ascii=False,indent=2)+"\n"}
     for file,text in outputs.items():

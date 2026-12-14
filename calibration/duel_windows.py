@@ -27,6 +27,7 @@ def state(r):
     o=r["obs"]
     h=name(o.get("hunter_action_name"))
     m=name(o.get("action_name"))
+    if h.startswith("cBattleRide"):return "骑乘怪物与落地"
     if r.get("phase")=="travel" or o.get("mounted") or h.startswith(("cPorter","cFastTravel")):
         return "骑乘、赶路与上下鸟"
     if o.get("wakeup") or "Sleep" in m:return "睡眠准备与开眠"
@@ -37,7 +38,7 @@ def state(r):
     if h.startswith(("cWpOff","cWpMoveOff")):return "收刀"
     if h.startswith("cUseItem"):return "使用道具"
     if h.startswith(("cParry","cClose","cTackle")):return "上捞、追击和肩撞"
-    if h.startswith("cPenetrate"):return "集中攻击"
+    if h.startswith("cPenetrateSlash"):return "集中贯穿斩"
     if ("Slash" in h or "Charge" in h or h in ("cStrike","cWpMoveOn","cStealthAttack")):
         return "普通攻击与蓄力"
     if (o.get("distance") or 999)>10:return "十米外步行追位"
@@ -139,7 +140,7 @@ def text_report(path,result):
         if not hit.get("direct_hunter") or hit.get("attack_type")!="app.cAttackParamPl":
             continue
         a=name(hit.get("action"))
-        if a.startswith("cPenetrateSlash"):a="集中贯通及追加"
+        if a.startswith("cPenetrateSlash"):a="集中贯穿斩及追加"
         grouped[a].append(hit)
     if grouped:
         lines+=["","## 直接攻击回读","",

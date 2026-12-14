@@ -156,6 +156,11 @@ callbacks[setup]({[2]=new_shell,[4]=params})
 assert(afters[setup](63)==63)
 Rail.sample(mark,now)
 assert(#mark.ground_events==2 and mark.ground_diag.last_ready==now)
+local lean=frame()
+lean.action_name=mark.action_name
+Rail.sample(lean,now,true)
+assert(lean.ground_status and lean.ground_status.last_ready==mark.ground_status.last_ready)
+assert(lean.ground_status.spawn==mark.ground_status.spawn and not lean.ground_diag)
 data={}
 callbacks[setup]({[2]=new_shell,[4]=obj({get_NameHash=611639840,get_AttackCollisionID=9})})
 assert(afters[setup](64)==64)

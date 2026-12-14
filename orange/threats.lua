@@ -98,6 +98,18 @@ local function physics()
     if not w then return end
     local now = os.clock()
     if now>w.until_time then watch=nil; return end
+    if w.size==0 and not w.hint and not w.fields then
+        -- Break motion history across blank physics ticks without
+        -- allocating empty shape and lookup tables every render frame.
+        local blank=w.blank
+        if not blank then
+            blank={active=0,candidates=0,readable=0,shapes={},by_key={}}
+            w.blank=blank
+        end
+        blank.at,blank.serial=now,w.serial
+        w.frame=blank
+        return
+    end
     local frame = {at=now,active=0,candidates=0,readable=0,shapes={},serial=w.serial,radius_scale=w.radius_scale}
     if (w.size>0 or w.hint or w.fields) and w.hunter_transform then
         -- One read for all pending shapes, after physics, independent of
@@ -175,8 +187,9 @@ local function install()
     return true
 end
 
-function Threats.reset() watch=nil end
-function Threats.sample(enemy, obs, now, hunter_transform,hunter)
+function Threats.reset() watch=nil; Forecast.reset() end
+function Threats.sample(enemy, obs, now, hunter_transform,hunter,lean)
+    Forecast.reset()
     if installed==nil then
         local ok,result,detail=pcall(install)
         installed=ok and result==true
@@ -230,7 +243,7 @@ function Threats.sample(enemy, obs, now, hunter_transform,hunter)
         f.serial_changed=f.serial~=w.serial or w.dropped>0 or w.physics_error~=nil or w.event_error~=nil
         if not f.preview or (w.hint and w.hint.id==f.preview.id and w.hint.request==f.preview.set
             and math.abs(w.hint.start-f.preview.start)<.15) then
-            local ok,err=pcall(Forecast.predict,f,obs,now,w.hint)
+            local ok,err=pcall(Forecast.predict,f,obs,now,w.hint,lean)
             if not ok then diag.forecast_error=tostring(err);obs.hit_forecast=nil end
         end
         diag.forecast_ms=(os.clock()-start)*1000

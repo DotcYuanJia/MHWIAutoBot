@@ -4,9 +4,9 @@
 
 Steam 版『モンスターハンターワイルズ』のオフライン用ソロ狩猟ボットです。大剣のハンターとオトモアイルーで、受注から狩猟、剥ぎ取り、報酬の受け取り、帰還までを自動で進めます。
 
-**歴戦王レ・ダウ · クエスト `600100` · 18分30秒40 · 力尽きた回数 0** · [実戦で使用した版](https://github.com/DotcYuanJia/MHWIAutoBot/commit/20bca911998cb9a5fed4af51aae50c32855328b8)
+**歴戦王レ・ダウ · クエスト `600100` · 17分59秒63 · 力尽きた回数 0**
 
-仮想 Xbox コントローラーが標準になりました。翼の連続なぎ払いと折り返し滑空に合わせて位置を調整し、相殺斬り上げ、ガード、追撃を使い分けます。その後のガードと溜め斬りの調整はオフラインテストのみです。
+戦闘判断を段階ごとに分割しました。空中からのレールガンに合わせて着地点に回り込み、露出した弱点や傷口には集中貫通斬りを使います。睡眠時には真・溜め斬りの最終段で頭部を狙います。
 
 <p align="center">
   <img src="docs/media/rey-roar-tackle.gif" width="49%" alt="咆哮にタックル" />
@@ -32,6 +32,8 @@ python bot.py install
 
 キーボードとマウスを使う場合、ドライバーと最初のコマンドを省き、`python bot.py run --quest 600100 --input keyboard` で開始します。
 
+既定のクエストは `600100` です。他のクエストでは個別に戦闘の検証が必要です。
+
 <details>
 <summary>その他のコマンドとオフラインテスト</summary>
 
@@ -51,4 +53,4 @@ python -B -X utf8 tests/run_lua.py
 
 </details>
 
-以前の映像 · [咆哮](docs/media/roar-tackle.gif) · [回避](docs/media/claw-bite.gif) · [ブレス](docs/media/fire-dodge.gif) · [配布について](NOTICE.md)
+[配布について](NOTICE.md)

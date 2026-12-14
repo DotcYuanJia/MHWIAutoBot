@@ -17,6 +17,63 @@ from gamepad_input import GamepadExecutor, Profile, plan, vector
 from xbox_target import Button as B, NEUTRAL, Report, XboxTarget, _Packet, _State
 
 
+class MonsterRideTests(unittest.TestCase):
+    def test_separate_mount_inputs_and_no_crossing_to_ground(self):
+        obs = dict(quest_id=450, target_profile="rey_dau", playing=True, target_found=True,
+                   mounted=False, hunter_motion_bank_id=16)
+        for action, hunter, expected in (
+            ("ride_knife", "Start", Report(int(B.Y))),
+            ("ride_weapon", "Move", Report(int(B.RB))),
+            ("ride_brace", "DamageLow", Report(rt=255)),
+        ):
+            obs["hunter_action_name"] = "app.PlayerCommonAction.cBattleRide" + hunter
+            packet, = plan(action, obs=obs, phase="hunt")
+            self.assertEqual(packet.report, expected)
+            for changes in (dict(mounted=True), dict(hunter_motion_bank_id=20),
+                            dict(hunter_action_name="app.PlayerCommonAction.cIdle"),
+                            dict(playing=False), dict(target_found=False)):
+                self.assertIsNone(plan(action, obs={**obs, **changes}, phase="hunt"))
+            self.assertIsNone(plan(action, obs=obs, phase="loot"))
+
+
+class QuestSkipTests(unittest.TestCase):
+    def test_emergency_dive_keeps_away_heading_and_sprint(self):
+        first, last = plan({"action": "dodge", "dive": True, "move_yaw": 130, "duration": .218},
+                           phase="hunt", obs={"drawn": False, "mounted": False})
+        self.assertEqual(first.report.buttons, int(B.RB | B.A))
+        self.assertEqual(last.report.buttons, int(B.RB))
+        self.assertLess(first.report.ly, -18000)
+        self.assertGreater(last.report.lx, 20000)
+
+    def test_early_sneak_keeps_stick_and_drops_sprint(self):
+        obs=dict(quest_id=450,in_combat=False,mounted=False,drawn=False)
+        i=dict(action="sneak_attack",duration=.09,rear_approach=True,move_yaw=9)
+        first,last=plan(i,obs=obs,phase="hunt",held=Report(int(B.RB)))
+        self.assertEqual(first.report.buttons,int(B.B))
+        self.assertGreater(first.report.ly,30000)
+        self.assertEqual(last.report.ly,first.report.ly)
+        self.assertFalse(last.report.buttons)
+        self.assertIsNone(plan(i,obs=dict(obs,in_combat=True),phase="hunt"))
+        self.assertIsNone(plan(i,obs=dict(obs,mounted=True),phase="hunt"))
+
+    def test_view_hold_only_in_post_clear_loot(self):
+        o=dict(quest_id=450,success=True,playing=False,result=False,loading=False,
+               hunter_action_name="app.PlayerCommonAction.cIdle",player_ready=True,
+               drawn=False,mounted=False,move_action_enabled=True)
+        i=dict(action="quest_skip",mode="return",carved=3,proof="three_and_disabled")
+        pulse,=plan(i,obs=o,phase="loot")
+        self.assertEqual(pulse.report,Report(int(B.VIEW)))
+        self.assertEqual(pulse.until,1.6)
+        self.assertIsNone(plan(i,obs=o,phase="rewards"))
+        self.assertIsNone(plan(dict(i,carved=2),obs=o,phase="loot"))
+        for change in (dict(player_ready=False),dict(playing=True),dict(quest_id=451),dict(loading=True),
+                       dict(success=False),dict(result=True),dict(hunter_action_name="app.PlayerCommonAction.cHagitori")):
+            self.assertIsNone(plan(i,obs={**o,**change},phase="loot"))
+        tap,=plan(dict(action="quest_skip",mode="camera"),obs=o,phase="loot")
+        self.assertEqual(tap.report,Report(int(B.VIEW)))
+        self.assertLess(tap.until,.12)
+
+
 class MockTarget:
     index = 2
 
@@ -308,6 +365,7 @@ class Routing(unittest.TestCase):
             self.assertEqual(target.output,[NEUTRAL,Report(rt=255),NEUTRAL])
             self.assertTrue(target.closed)
             self.assertFalse(bot.read(root/"command.json")["enabled"])
+            self.assertTrue(bot.read(root/"command.json")["config"]["lean"])
             path=next((root/"runs").glob("*.jsonl"))
             first,stale,last=map(json.loads,path.read_text(encoding="utf-8").splitlines())
             self.assertEqual(first["dispatch"],"sent")
