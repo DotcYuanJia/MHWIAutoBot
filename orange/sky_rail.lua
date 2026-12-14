@@ -8,6 +8,7 @@ local Field=require("orange.discharge")
 local Life=require("orange.action_lifecycle")
 local GS=require("orange.gs_planner")
 local Finish=require("orange.finishers")
+local Terrain=require("orange.field_route")
 local abs,min,max,sqrt=math.abs,math.min,math.max,math.sqrt
 local function angle(v)return (v+180)%360-180 end
 local function clamp(x,a,b)return max(a,min(b,x))end
@@ -180,7 +181,8 @@ local function move(c,o,t,q,a,dir,look,style,run)
     a.choice,a.heading,a.control=style,dir,true
     if t<(q.again or 0) then return nil,"maintain airborne cannon approach" end
     q.again=t+.063
-    return c:emit(t,.06,"approach","cut toward airborne cannon landing",
+    local reason=style=="level" and "take recorded level approach before beam lock" or "cut toward airborne cannon landing"
+    return c:emit(t,.06,"approach",reason,
         {move_yaw=dir,duration=.172,sprint=run,steer_degrees=clamp(look*.48,-19,19),air_rail=style})
 end
 local function turn(c,o,t,q,a,k,y)
@@ -379,6 +381,18 @@ local function approach(c,o,t,q,a,h)
         end
         dir=yaw(o,x*u-z*v,x*v+z*u)
         if d>6 then dir=angle(o.bearing_deg+clamp(angle(dir-o.bearing_deg),-40,40)) end
+        -- A ledge can turn the intended last dodge into a jump. While
+        -- outside attainable cover, spend the targeting phase on a known
+        -- flatter approach. The live beam always takes back control.
+        if d<=32 and d-reach>7 and a.along>7 and o.targeting_player==true
+            and (o.enemy_target_age or 1)<=.18 and o.enemy_target_age>=0
+            and not o.beam_events and not o.beam_risk and (o.drawn==false or h=="cWpMoveOff") then
+            local heading,side=Terrain.approach_lane(o,dir,min(8,max(3.5,reach)),q.level_side)
+            if heading then
+                q.level_side=side
+                return move(c,o,t,q,a,heading,o.bearing_deg,"level",true)
+            end
+        end
     elseif d<3.6 then return end
     -- A distant, already aimed flash is still worthwhile.
     if d>32 or not o.drawn and d>24 and a.stage~="shot" then return end

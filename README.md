@@ -4,9 +4,9 @@
 
 An offline solo hunting bot for **Monster Hunter Wilds** on Steam. One Great Sword hunter and a Palico handle the quest from acceptance to carving, rewards and return to camp.
 
-**A Silent Flash · Arch-Tempered Rey Dau · 17:59.63 · Zero faints**
+**A Silent Flash · Arch-Tempered Rey Dau · 17:59.63 · Zero faints** · [Tested combat code](https://github.com/DotcYuanJia/MHWIAutoBot/commit/754ea9ef9fa38f9bae2d4782a3d888712e3252b2)
 
-The hunter moves toward aerial cannon landings, uses Focus Slash: Perforate on exposed weak points and wounds, and aims the last hit of True Charged Slash at a sleeping target. Combat decisions now run in separate Lua stages.
+The hunter anticipates where Rey Dau will land after an aerial railgun shot, uses Focus Slash: Perforate on exposed weak points and wounds, and aims the last hit of True Charged Slash at a sleeping target. Combat decisions now run in separate Lua stages. Later changes to sweep follow-ups, defensive timing and terrain routing have been tested in replay only.
 
 <p align="center">
   <img src="docs/media/rey-roar-tackle.gif" width="49%" alt="Tackle through a roar" />

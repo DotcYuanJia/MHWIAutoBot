@@ -35,8 +35,8 @@ TRACKED = {
     "cSpiritSideSlash", "cAttackToWalk", "cAttackToWalkLater", "cStrike", "cGuardReaction_Tech",
     "cGuardReaction_Large", "cGuardReaction_Middle", "cGuardReaction_Small", "cGuardReaction_TechMiddle", "cWpSpOn",
     "cCloseMove", "cCloseSlash", "cParrySlashHitM", "cParrySlashHitS", "cParrySlashHitL",
-    "cPenetrateSlashHighHitFinish", "cPenetrateSlashHighHitWeakGround",
-    "cWpMoveOff", "cWpDodgeOff", "cStealthAttack", "cKick", "cStrongSideSlash",
+    "cPenetrateSlashHighHitFinish", "cPenetrateSlashHighHitWeakGround", "cPenetrateSlashHighHitWeakGroundR",
+    "cPenetrateSlashHitWeak", "cWpMoveOff", "cWpDodgeOff", "cStealthAttack", "cKick",
     "cDownFaceUpStandUp", "cDownFaceDownStandUp", "cDownFaceUpToMove", "cDownFaceDownToMove",
     "cSlidingSlash", "cSlidingSlashLand", "cSlidingSlash2", "cSlidingSlash2Land",
 }

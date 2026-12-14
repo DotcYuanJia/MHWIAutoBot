@@ -212,7 +212,7 @@ def controller_metrics(rows):
     heads=[v for v in parts if v.get("head_part") is True]
     count=lambda k:sum(1 for q in flashes.values() if q.get(k))
     return {
-        "集中攻击指令 / 保持集中跟踪 / 面敌横移":f"{choices['pierce']} / {aims['track']} / {aims['step']}",
+        "集中贯穿斩指令 / 保持集中跟踪 / 面敌横移":f"{choices['pierce']} / {aims['track']} / {aims['step']}",
         "肩撞后抢横扫 / 弱点硬直蓄真蓄 / 正面续防":f"{choices['shoulder_leap']} / {choices['critical_spirit']} / {choices['face_block']}",
         "闪光发射 / 弹药减少 / 致盲 / 近时落地":f"{choices['shot']} / {count('verified')} / {count('blinded_at')} / {count('grounded_at')}",
         "直接攻击命中头部 / 部位可核对":f"{len(heads)} / {len(parts)}" if parts else "—",

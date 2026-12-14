@@ -121,7 +121,8 @@ function M.strike(self,obs,now,ctx)
             if recovery_frames and move=="cDamageMax" and recovery_frames<36 then
                 return nil,"end stagger with a short cut"
             end
-            if recovery_frames and route=="spirit" and recovery_frames<155 then
+            if recovery_frames and route=="spirit" and recovery_frames<155
+                and not (obs.gs_chain and obs.gs_chain.gamble) then
                 -- On c72561 the back-step tree ended at 327. Starting
                 -- the finisher at 221 left the hunter stuck during a hook.
                 return nil,"preserve dodge at end of Rey recovery"
@@ -150,7 +151,7 @@ function M.strike(self,obs,now,ctx)
             self.charge_until = now + hold
             self.charge_action = Exchange.charge_link(self,obs,hunter_move,down_left)
                 or GSPlan.chain(obs,hunter_move)=="spirit" and "cSpiritCharge"
-                or (hunter_move == "cVerticalSlash" or hunter_move == "cTackle") and "cStrongCharge" or "cCharge"
+                or slash_chain[hunter_move] and "cStrongCharge" or "cCharge"
             if obs.exchange and hunter_move=="cAttackToWalk" and self.charge_action=="cSpiritCharge" then
                 obs.exchange.held_transition=true
             end
@@ -163,7 +164,10 @@ function M.strike(self,obs,now,ctx)
         if heading and choice then choice.draw_lead=heading end
         local input = slash_input(obs, heading or bearing, body_aligned)
         if input.draw_direction then input.draw_yaw=StrikePlan.stick_aim(strike,bearing) end
-        return self:emit(now, 0.60, "attack", input.draw_direction and "moving draw slash" or "great sword quick slash", input)
+        local route=slash_chain[hunter_move] and GSPlan.chain(obs,hunter_move) or obs.exchange and obs.exchange.link
+        local reason=input.draw_direction and "moving draw slash" or route=="spirit" and "tap into true charge"
+            or route=="strong" and "tap into strong charge" or "great sword quick slash"
+        return self:emit(now, 0.60, "attack", reason, input)
     end
     return self:emit(now, category == "opening" and 0.24 or 0.34, "attack", category or move)
 end

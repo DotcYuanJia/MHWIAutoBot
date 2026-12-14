@@ -35,13 +35,46 @@ P.measured=measured
 function P.roll(h,id)
     return rolls[id] and (h==rolls[id] or h=="cDodge")
 end
+-- A primary tap can commit to an entirely different move depending on
+-- the current stroke. Share that classification with targeting and exits.
+P.slash_chain={cVerticalSlash=true,cStrongVerticalSlash=true,cStrongSideSlash=true,cTackle=true,cStrike=true}
 function P.chain(o,h)
-    if h=="cStrongVerticalSlash" then return "spirit" end
+    if h=="cStrongVerticalSlash" or h=="cStrongSideSlash" then return "spirit" end
     local marker=o.gs_flags or {}
     if h=="cTackle" and marker.tackle_category==2 and marker.tackle_index==17 then return "spirit" end
     return "strong"
 end
+
+-- 216 is the shorter sweep off a strong cut. Its Y branch is a true
+-- charge, even when tapped. A reset into a *new* knockdown can make
+-- it worthwhile. Allow a short gamble only if still lined up and the
+-- next shoulder PRE can be reached before the monster rises. This is
+-- not a promise of armour: the live transition must still be checked.
+local function sweep_budget(o,thought,w,bit)
+    if not bit or bit.index~=24 or not (bit.pre or bit.open) then return "no_spirit_bit" end
+    local x=o.exchange or {}
+    local left=x.frames or thought.recovery
+    if left and thought.recovery then left=min(left,thought.recovery) end
+    local wait=max(0,w[2]-o.hunter_action_frame)
+    if not left or x.reserve then return "no_sweep_opening" end
+    if left-wait>=169 then return end
+    local aim,ai=o.aim_decision,o.enemy_intent
+    local cancel=Defense.window("cSpiritCharge",326,"strong_tackle")
+    if x.stage~="topple" or not cancel or left-wait<cancel[1]
+        or not aim or not aim.ready or abs(aim.relative or 180)>=32
+        or o.aim_candidate_uid~=o.target_unique_index or (o.aim_age or 1)>.18
+        or (o.health_ratio or 0)<.45 or (o.stamina_ratio or 0)<.34
+        or (o.body_attack_shapes or 0)>0 or o.ground_events or o.beam_events or o.storm
+        or o.gs_sensor_error or ai and (ai.change_requested or ai.next_name or ai.end_requested) then
+        return "short_sweep_exit"
+    end
+    thought.gamble="topple_to_shoulder"
+end
+
 function P.chain_ready(o,h,route,recovery,opening)
+    local sweep=h=="cStrongSideSlash" and o.target_profile=="rey_dau" and o.quest_id==450
+    if sweep and (not pilot(o) or not o.gs_tracks or not o.gs_flags or o.hunter_motion_bank_id~=20
+        or o.hunter_motion_id~=216 or not o.hunter_action_frame or route~="spirit") then return false end
     if not pilot(o) or not o.gs_tracks or not o.gs_flags or o.hunter_motion_bank_id~=20 then return true end
     local f,id=o.hunter_action_frame,o.hunter_motion_id
     if not f or not id then return true end
@@ -55,6 +88,10 @@ function P.chain_ready(o,h,route,recovery,opening)
     local function deny(why) thought.block=why;return false end
     if f<w[1] and not live then return deny("before_pre") end
     if f>w[3] and not live then return deny("closed") end
+    if sweep then
+        local reason=sweep_budget(o,thought,w,bit)
+        if reason then return deny(reason) end
+    end
     if bit and not live and f>w[1]+1.5 then return deny("not_live") end
     if (o.gs_clock or {}).frozen and not live then return deny("hit_stop") end
     if o.storm and o.storm.source=="point" and o.storm.lead>=-.08 and o.storm.lead<=1 then
@@ -62,7 +99,7 @@ function P.chain_ready(o,h,route,recovery,opening)
     end
     if o.enemy_intent and (o.enemy_intent.change_requested or o.enemy_intent.change_trigger)
         and not opening and not o.weak_damage_action then return deny("changing_attack") end
-    if recovery and recovery>0 and not opening then
+    if recovery and recovery>0 and not opening and not thought.gamble then
         -- 096685: tapping into a true charge on the last frame of
         -- recovery left the next two contacts inside uncancellable time.
         local needed=route=="spirit" and 169 or 48

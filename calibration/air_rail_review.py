@@ -155,7 +155,8 @@ def summarize(rows, ended):
                 loss=hp_loss(pulse),guard=any(k=="guard" and -.65<=t<=.3 for k,t,_ in keys),
                 roll=any(k=="dodge" and -.50<=t<=.3 for k,t,_ in keys),
                 tracked=any("air_rail" in r["obs"] for r in rows),
-                advance=any(sky(r).get("choice")=="in" and sent(r).get("action")=="approach" for r in rows),
+                advance=any(sky(r).get("choice") in {"in","level"} and sent(r).get("action")=="approach" for r in rows),
+                level=any(sky(r).get("choice")=="level" and sent(r).get("action")=="approach" for r in rows),
                 under=any(sky(r).get("choice")=="under" and 0<=stamp(r)-zero<=.31 for r in rows),
                 precharge=any(sky(r).get("choice")=="precharge" and sent(r).get("action")=="charge" for r in rows),
                 charging=any(hunter(r)=="cCharge" for r in after),
@@ -217,7 +218,7 @@ def fmt(x):
 
 
 def compact(x):
-    response=" / ".join(tag for k,tag in (("advance","切入"),("under","留身下"),("guard","格挡"),
+    response=" / ".join(tag for k,tag in (("advance","切入"),("level","改走平地"),("under","留身下"),("guard","格挡"),
                         ("roll","回避"),("precharge","预蓄"),("focus","贯穿输入"),("piercing","贯穿动作"),
                         ("pierce_hit","贯穿命中"),("leap","飞身横扫"),("leaphit","飞身横扫命中"))
                         if x[k]) or "—"

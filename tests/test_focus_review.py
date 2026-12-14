@@ -1,5 +1,6 @@
 import unittest
 from calibration.focus_review import measure
+from calibration.guard_clock import ACTIVE_TRACKS, complete_tracks
 
 
 def frame(line, t, h="cTackle", action=None, **fields):
@@ -13,6 +14,34 @@ def frame(line, t, h="cTackle", action=None, **fields):
 
 
 class FocusReview(unittest.TestCase):
+    def test_active_layer_does_not_require_a_retired_input(self):
+        tracks = {name:dict(source="bits") for name in ACTIVE_TRACKS}
+        tracks.update(slot=0,slots=3)
+        self.assertNotIn("leap",tracks)
+        self.assertTrue(complete_tracks(tracks))
+        tracks.pop("focus_strike")
+        self.assertFalse(complete_tracks(tracks))
+        tracks["focus_strike_bits"]=dict(source="bits")
+        self.assertTrue(complete_tracks(tracks))
+        tracks["slot"]=1
+        self.assertFalse(complete_tracks(tracks))
+
+    def test_critical_after_multiple_hits_is_paired_without_extending_across_actions(self):
+        hit=dict(uid=1,index=8,at=1.25,damage=70,action="cPenetrateSlashHigh",direct_hunter=True)
+        h="cPenetrateSlashHighHitWeakGround"
+        data=[frame(1,1,action="focus_strike"),frame(2,1.22,"cPenetrateSlashHigh"),
+              frame(3,1.3,h,hit_parts=[hit],action_name="cDamagePrePointHit")]
+        for i in range(4,9):
+            data.append(frame(i,1.3+(i-3)*.30,h,action_name="cDamagePrePointHit"))
+        data.append(frame(9,2.87,h,action_name="cDamageCriticalHit",weak_damage_action=True))
+        self.assertEqual(measure(data)["count"]["critical"],1)
+        data[6]["obs"]["hunter_action_name"]="cMove"
+        self.assertEqual(measure(data)["count"]["critical"],0)
+        for r in data[2:]:
+            r["obs"].update(action_name="cDamageCriticalHit",weak_damage_action=True,hunter_action_name=h)
+        data[1]["obs"]["action_name"]="cDamageCriticalHit"
+        self.assertEqual(measure(data)["count"]["critical"],0)
+
     def test_conflict_requires_matched_target_fresh_active_point_and_sent_input(self):
         rows=[frame(1,1,action="secondary"),frame(2,1.1,action="secondary",aim_age=.31),
               frame(3,1.2,action="secondary",aim_candidate_uid=5),

@@ -158,11 +158,11 @@ function X.charge(c,o,h,left)
     -- 3.63..3.67s for the last hit. Spend the extra ~0.4s at the head
     -- with enough guaranteed time, never on a distant flapping wing.
     if c.config and c.config.input_backend=="gamepad" and o.exchange and o.exchange.stage=="topple"
-        and (h=="cStrongVerticalSlash" or h=="cTackle" and route=="spirit") and left>=250
+        and route=="spirit" and left>=250
         and (o.head_age or 1)<.15 and (o.head_distance or 99)<=5.5
         and math.abs(o.head_bearing_deg or 180)<32 and not o.ground_events and clean(o) then return true end
-    if h=="cStrongVerticalSlash" or h=="cTackle" and route=="spirit" then return left>=265 end
-    if h=="cVerticalSlash" or h=="cTackle" then return left>=194 and left<334 end
+    if route=="spirit" then return left>=265 end
+    if Plan.slash_chain[h] then return left>=194 and left<334 end
     return left>=172 and left<244
 end
 
@@ -201,6 +201,10 @@ function X.observe(c,o,t,m,h,recovery)
     if h=="cAttackToWalk" or h=="cAttackToWalkLater" then
         if o.hunter_motion_id==341 and (o.hunter_action_frame or 99)<=55 then
             x.link=c.before_hunter=="cStrongVerticalSlash" and "spirit" or c.before_hunter=="cVerticalSlash" and "strong" or nil
+        elseif o.hunter_motion_id==345 and o.hunter_motion_bank_id==20 and c.before_hunter=="cParrySlashHitM"
+            and (o.hunter_action_frame or 99)<=82 then
+            local spirit=Plan.measured(o,"spirit")
+            if spirit and spirit.index==24 and spirit.open then x.link="spirit" end
         elseif o.hunter_motion_id==346 and precise[c.before_hunter] then x.link="guard_cut" end
     end
     o.exchange=x
@@ -445,7 +449,7 @@ function X.before_attack(c,o,t,h)
         x.block="guard_pre"
         return "buffer counter at native guard window"
     end
-    if x.reserve=="opposite_hook" or x.reserve=="short_rail" or x.reserve=="glide" or x.reserve=="second_tail" then
+    if Evidence.hold(x) then
         x.block="follow_up"
         return "reserve counter for predicted follow-up"
     end

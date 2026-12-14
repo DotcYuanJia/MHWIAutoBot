@@ -40,4 +40,10 @@ end
 function E.changing(q)
     return q and (q.change_requested or q.end_requested or q.next_name)
 end
+-- Share the same committed follow-up list between short cuts and
+-- concentration inputs. Advisory hints never consume this window.
+function E.hold(x)
+    local r=x and x.reserve
+    return r=="opposite_hook" or r=="short_rail" or r=="glide" or r=="second_tail"
+end
 return E

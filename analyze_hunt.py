@@ -571,7 +571,7 @@ def execution_review(rows):
                 count["storm_"+storm["result"]]+=1
                 if storm.get("after_offset") and storm["result"]=="perfect":count["post_perfect"]+=1
         special=o.get("finisher_result") or {}
-        if special.get("kind") in {"leap","pierce"} and numeric(special.get("at")):
+        if special.get("kind")=="leap" and numeric(special.get("at")):
             for confirmed in (["contact","reaction"] if special["state"]=="reaction" else [special["state"]]):
                 key=("finisher",identity,special["at"],confirmed)
                 if not count[key]:
@@ -622,8 +622,11 @@ def execution_review(rows):
         if count["leap"]:
             lines.append(f"- 历史飞身横扫请求 {count['leap']} 次，确认命中 {count['leap_contact']} 段，随后硬直 {count['leap_reaction']} 段。")
         if count["pierce"] or count["finish"]:
-            lines.append(f"- 集中贯穿斩输入 {count['pierce']} 次，追加 {count['finish']} 次，确认命中 {count['pierce_contact']} 段，随后硬直 {count['pierce_reaction']} 段。"
-                         "同一段可能包含补按或多次命中。")
+            from calibration.focus_review import measure as focus_measure
+            fc=focus_measure(rows)["count"]
+            lines.append(f"- 集中贯穿斩输入 {count['pierce']} 次，追加 {count['finish']} 次。连续样本内配对起手 {fc['paired']} 次，"
+                         f"确认命中 {fc['contact']} 段，弱点分支内新出现暴击硬直 {fc['critical']} 次。"
+                         "一次连段可能有多个伤害回调。")
         if shots:
             text=(f"- 近身雷炮发射事件 {len(shots)} 次，读到地形接触坐标 {sum(bool(s.get('contact')) for s in shots.values())} 次。")
             if errors:text+=f"预警与发射均有坐标 {len(errors)} 次，差距中位数 {statistics.median(errors):.2f} 米。"

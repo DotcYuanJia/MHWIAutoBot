@@ -7,7 +7,7 @@ local Rules=require("orange.policy.rules")
 local number,draw_directions=Rules.number,Rules.draw_directions
 local M={}
 
-local slash_chain = {cVerticalSlash = true, cStrongVerticalSlash = true, cTackle = true}
+local slash_chain = GSPlan.slash_chain
 local aim_ready = {cIdle = true, cRunStop = true, cMove = true, cAttackToWalk = true, cAttackToWalkLater = true}
 local migrating=Rider.travel
 local charging = {cCharge = true, cStrongCharge = true, cSpiritCharge = true}

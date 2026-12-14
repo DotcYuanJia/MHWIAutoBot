@@ -4,6 +4,7 @@ local F={}
 local Discharge=require("orange.discharge")
 local GS=require("orange.gs_planner")
 local Defense=require("orange.gs_defense")
+local Evidence=require("orange.policy.evidence")
 local finish={[533]=16,[534]=4,[536]=16,[537]=16,[538]=16}
 local ready={cIdle=true,cAimIdle=true,cMove=true,cMoveStop=true,cAimWalk=true,cAimWalkStop=true,
     cIdleTurn=true,cRunStop=true}
@@ -129,13 +130,13 @@ end
 local function follow(c,o,now,h,f,id,d,rel,recovery)
     if c.pierce_follow==c.hunter_since then return nil,"one follow-up per focus strike" end
     local low=id==513 and h=="cPenetrateSlashHitWeak"
-    local route=(id==537 or low) and "spirit" or "strong"
+    local route=(id==537 or id==538 or low or id==511) and "spirit" or "strong"
     local w=Defense.window(h,id,route)
     local bit=GS.measured(o,route)
-    -- Low (511 -> 513) lacks a calibrated pre-input frame. Only its
-    -- live open bit is usable. Never borrow the high hit's clock.
-    if not bit or bit.index~=(route=="spirit" and 24 or 20) or not (bit.pre or bit.open)
-        or low and not bit.open or not low and (not w or f<w[1] or f>w[3]) then
+    -- On 513 the spirit and strong pre-inputs differ by 34 frames.
+    -- Require an open bit until there is a verified early Y transition.
+    if not w or f<w[1] or f>w[3] or not bit or bit.index~=(route=="spirit" and 24 or 20)
+        or not (bit.pre or bit.open) or low and not bit.open then
         return nil,"no primary transition out of focus strike"
     end
     -- A 537 exit can commit to a full true charge. The earlier
@@ -148,7 +149,7 @@ local function follow(c,o,now,h,f,id,d,rel,recovery)
         or o.storm or o.exchange and o.exchange.reserve then
         return nil,"leave focus recovery free for next attack"
     end
-    if not Discharge.commit(o,now,"strong",w and math.max(0,w[2]-f)/60 or 0) then
+    if not Discharge.commit(o,now,"strong",math.max(0,w[2]-f)/60) then
         return nil,"reserve defense after focus strike"
     end
     c.pierce_follow=c.hunter_since
@@ -190,6 +191,7 @@ function F.step(c,o,now,h,move,part,recovery)
         end
     end
     if pierce then return follow(c,o,now,h,f,id,d,rel,recovery) end
+    if Evidence.hold(o.exchange) and not o.weak_damage_action then return end
     if not d or not yaw or not rel or not fresh(o) or o.slinger_aim_active or o.gs_sensor_error then return end
     -- Reach already tests forward, lateral and vertical displacement.
     -- A second spherical distance cap loses high heads that are in reach.

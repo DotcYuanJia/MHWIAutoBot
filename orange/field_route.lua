@@ -25,21 +25,46 @@ local function origin(p)
     end
     return best,grid[best]
 end
-function F.can_roll(o,yaw,span)
+local function samples(o,yaw,span)
     local p,r=o.player_position,o.target_position
-    if not valid(p) or not valid(r) or not o.bearing_deg then return false end
+    if not valid(p) or not valid(r) or not o.bearing_deg then return 0 end
     local cam=math.atan(r.z-p.z,r.x-p.x)-math.rad(o.bearing_deg)
     local dx,dz=math.cos(cam+math.rad(yaw)),math.sin(cam+math.rad(yaw))
-    local samples=0
+    local count,peak=0,0
     for i=1,3 do
-        local d=i*(span or 4.5)/3
+        local d=i*span/3
         local v=grid[key(p.x+dx*d,p.z+dz*d)]
         if v then
-            if v[6]==1 or abs(v[2]-p.y)>1.3+.26*d then return false end
-            samples=samples+1
+            local dy=abs(v[2]-p.y)
+            if v[6]==1 or dy>1.3+.26*d then return 0 end
+            peak=max(peak,dy)
+            count=count+1
         end
     end
-    return samples>=2
+    return count,peak
+end
+function F.can_roll(o,yaw,span)
+    return samples(o,yaw,span or 4.5)>=2
+end
+
+-- A missing floor cell is unknown. Prefer an actually walked, flatter
+-- alternative only when all three samples on it agree. Keep some inward
+-- velocity. Do not oscillate or cross back during the targeting phase.
+function F.approach_lane(o,dir,span,side)
+    if not o.bearing_deg or span<=0 then return end
+    if side then
+        local heading=wrap(o.bearing_deg+side)
+        local n,dy=samples(o,heading,span)
+        if n>=2 and dy<=1.3 then return heading,side end
+        return
+    end
+    if span<4.5 or F.can_roll(o,dir,span) then return end
+    local turn,best
+    for offset=-60,60,120 do
+        local n,dy=samples(o,o.bearing_deg+offset,span)
+        if n==3 and dy<=1.3 and (not best or dy<best) then turn,best=offset,dy end
+    end
+    if turn then return wrap(o.bearing_deg+turn),turn end
 end
 -- Search only links that were actually walked. Reward wider, level
 -- patches and avoid crossing the monster or increasing its leash.

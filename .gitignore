@@ -9,6 +9,7 @@ runs/
 calibration/runs/
 calibration/native/*.json
 calibration/measured.json
+calibration/gs_verified_routes.json
 calibration/实测.md
 *.dll
 *.exe

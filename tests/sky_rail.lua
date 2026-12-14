@@ -71,6 +71,24 @@ do
     assert(not at(c,o,4,"cDash"))
 end
 do
+    -- A distant tracked shot. The direct path has no floor observations
+    -- at two probes. The path on the right has a level, recorded floor.
+    local c,o=sample(25,0,21.27)
+    o.player_position={x=-745.85,y=-6.77,z=1425.33}
+    o.target_position={x=-720.36,y=-.52,z=1425.58}
+    o.head_position={x=-724.36,y=.25,z=1425.58}
+    o.bearing_deg,o.enemy_target_age,o.drawn=0,.07,true
+    o.hunter_motion_id,o.hunter_action_frame=3,87.88
+    local i=at(c,o,3,"cWpMoveOff")
+    assert(i and i.air_rail=="level" and i.move_yaw==60)
+    o.targeting_player=false
+    assert(at(c,o,3.1,"cWpMoveOff").air_rail~="level")
+    o.targeting_player,o.enemy_target_age=true,.31
+    assert(at(c,o,3.2,"cWpMoveOff").air_rail~="level")
+    o.action_frame,o.enemy_target_age=101,.04
+    assert(not select(2,at(c,o,3.3,"cWpMoveOff")),"actual release goes to the normal beam defense")
+end
+do
     local c,o=sample(-1,-2,97)
     warning(o)
     local gap=S.clearance(o,3)

@@ -52,6 +52,14 @@ def flags_of(e):
     return "、".join(bits) or ("无" if f else "缺读")
 
 
+ACTIVE_TRACKS=("guard","dodge","tackle","strong_tackle","sheathe","strong","spirit","offset","focus_strike")
+
+
+def complete_tracks(t):
+    return t.get("slot")==0 and t.get("slots")==3 and all(
+        (t.get(k+"_bits") or t.get(k) or {}).get("source")=="bits" for k in ACTIVE_TRACKS)
+
+
 def report(path):
     contacts=list(receipts(samples(path)))
     grouped=dedup(contacts)
@@ -70,8 +78,7 @@ def report(path):
         t=o.get("gs_tracks") or {}
         if t:
             tracks["samples"]+=1
-            tracks["full"]+=all((t.get(k)or{}).get("source")=="bits" for k in
-                ("guard","dodge","tackle","strong_tackle","sheathe","strong","spirit","offset","focus_strike","leap"))
+            tracks["full"]+=complete_tracks(t)
         action=r.get("intent")or{}
         q=o.get("gs_plan")or{}
         if q.get("choice"):choices[q["choice"]]+=1
@@ -115,7 +122,7 @@ def report(path):
     text=[f"# {path.stem} 大剑保护时序", "",
           "## 读数核对","",
           f"游戏共发出 {len(contacts)} 次命中回调，按同一局、同一目标、同一时刻合并为 {len(grouped)} 组。"
-          f"下表按每组首条回调归类。角色取消位完整读取 {tracks['full']} / {tracks['samples']} 个持刀或大剑动作样本，传感器报错 {sum(scene_errors.values())} 条。","",
+          f"下表按每组首条回调归类。当前 {len(ACTIVE_TRACKS)} 路取消位完整读取 {tracks['full']} / {tracks['samples']} 个持刀或大剑动作样本，传感器报错 {sum(scene_errors.values())} 条。","",
           "| 接触结果 | 次数 |","|---|---:|"]
     for k,v in states.most_common():text.append(f"| {k} | {v} |")
     text+=["",f"派发格挡 {guard_inputs['guard']} 次，肩撞 {guard_inputs['tackle']} 次。"

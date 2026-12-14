@@ -23,7 +23,7 @@ local function route(o,h)
     if not o.drawn then return end
     if h=="cGuardReaction_Tech" or h=="cGuardReaction_TechMiddle" then return "guard_cut" end
     if recovery[h] then return o.exchange.link or "cut" end
-    if h=="cVerticalSlash" or h=="cStrongVerticalSlash" or h=="cTackle" then return GS.chain(o,h) end
+    if GS.slash_chain[h] then return GS.chain(o,h) end
     if standing[h] then return "cut" end
 end
 
