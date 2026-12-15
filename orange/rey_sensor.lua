@@ -1,3 +1,4 @@
+local Attention=require("orange.rey_target")
 -- Read one selected Rey Dau only. The cursor describes the interpreter,
 -- not a guaranteed future action. Do not retain any engine objects.
 local M={}
@@ -101,7 +102,7 @@ end
 function M.reset() cache=nil end
 function M.read(enemy,em,o,t)
     o.rey_ai=nil
-    if not enemy or not em or o.quest_id~=450 or o.target_id~=23 or o.target_legendary~=2
+    if not enemy or not em or not Attention.assigned(o) or o.target_id~=23 or o.target_legendary~=2
         or o.target_profile~="rey_dau" or not o.target_found or not o.target_object_address
         or (o.target_unique_index or -1)<0 or not o.action_name or (o.distance or 99)>42
         or (o.target_hp or 0)<=0 or o.ending or o.result or o.failed or o.success then M.reset();return end

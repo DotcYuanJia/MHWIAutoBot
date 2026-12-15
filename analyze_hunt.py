@@ -5,6 +5,8 @@ import json
 import math
 import statistics
 from pathlib import Path
+from autobot.quests import rey_mission
+from autobot.review import action_lines, english_report, outcome_key
 
 
 MAX_GAP = 1.5  # heartbeat data is logged approximately once per second
@@ -72,6 +74,8 @@ def actor(row):
 def decision(row):
     cmd = (row.get("intent") or {}).get("action", "")
     detail = row.get("detail") or ""
+    if cmd in {"radial_page","radial_use"}:
+        return "手柄轮盘"
     if cmd == "turn" or detail == "align hunter with strike point":
         return "转向"
     if cmd in {"approach", "mount", "dismount", "sprint"} or detail in {
@@ -391,13 +395,9 @@ def opening_wake_lines(name, opening, rounds):
 
 
 def king_hunt_metrics(rows):
-    """Foreground evidence for A Silent Flash. Never bridge an unsampled interval."""
+    """Foreground evidence for a single Rey Dau event. Never bridge a data gap."""
     def pilot(row):
-        quest = row.get("quest") or {}
-        asset = quest.get("asset_id")
-        if asset is None:
-            return obs(row).get("quest_id")==450 and quest.get("mission_id",450)==450
-        return str(asset)=="600100" and obs(row).get("quest_id")==quest.get("mission_id",450)
+        return rey_mission(obs(row),row.get("quest"))
 
     def playing(row):
         o = obs(row)
@@ -493,12 +493,15 @@ def king_hunt_metrics(rows):
         return s
 
     end=data[-1]["elapsed"]
-    return {"full":window(data[0]["elapsed"],end),
+    key=obs(data[0]).get("quest_asset_id") or (data[0].get("quest") or {}).get("asset_id","600100")
+    asset = str(key or "600100")
+    return {"asset_id":asset, "title":"沙之古城的睥睨者" if asset=="650002" else "无言的闪光",
+            "full":window(data[0]["elapsed"],end),
             "first90":window(contact,min(end,contact+90)) if contact is not None else None}
 
 
 def king_hunt_lines(name, summary):
-    lines=["",f"### 无言的闪光 · 前台实战 {name[-6:]}","",
+    lines=["",f"### {summary.get('title','无言的闪光')} · 前台实战 {name[-6:]}","",
            "| 区间（控制器秒） | 有效相邻样本覆盖 | 主猎人回调增量 | 回调覆盖 / 每分钟伤害 | 明显掉血（次数 / 合计） | 受击硬直（含捂耳） |",
            "| --- | ---: | ---: | ---: | ---: | ---: |"]
     notes=[]
@@ -529,7 +532,7 @@ def king_hunt_lines(name, summary):
     return lines
 
 
-def execution_review(rows):
+def execution_review(rows, lang="zh-CN"):
     """Summarize emitted controls separately from physical readback."""
     count=collections.Counter()
     shots={}
@@ -537,8 +540,12 @@ def execution_review(rows):
     for r in rows:
         if r.get("foreground") is not True:continue
         o=obs(r)
-        if o.get("quest_id")!=450 or o.get("loading"):continue
-        identity=(r.get("boot"),r.get("session"),o.get("target_unique_index"))
+        mission=o.get("quest_id")
+        goal=r.get("quest") or {}
+        asset=o.get("quest_asset_id",goal.get("asset_id"))
+        if not rey_mission(o,goal) or o.get("loading"):continue
+        if asset=="650002" and (o.get("target_id")!=23 or o.get("target_legendary")!=2):continue
+        identity=(r.get("boot"),r.get("session"),mission,o.get("target_unique_index"),o.get("target_object_address"))
         count["skips"]+=r.get("skipped_statuses",0)
         if o.get("target_found"):count["frames"]+=1
         roll=o.get("roll_sheathe")
@@ -578,11 +585,15 @@ def execution_review(rows):
                     count[key]=1
                     count[special["kind"]+"_"+confirmed]+=1
         response=o.get("offset_response") or {}
-        if response.get("changed") and response.get("proof"):
-            if response.get("state")=="follow_observed":count["follow_seen"]+=1
-            age=response.get("age")
-            if numeric(age) and numeric(r.get("observed_at")):
-                count[("counter",identity,round(r["observed_at"]-age,3))]=1
+        at=response.get("at")
+        if not numeric(at) and numeric(response.get("age")) and numeric(r.get("observed_at")):
+            at=round(r["observed_at"]-response["age"],3)
+        if numeric(at):
+            if response.get("started") or response.get("state")=="startup" or response.get("proof"):
+                count[("started",identity,at)]=1
+            if response.get("proof"):
+                count[("counter",identity,at)]=1
+                if response.get("state")=="follow_observed":count[("follow_seen",identity,at)]=1
         if o.get("rail_sensor_error") or o.get("ground_sensor_error"):count["error"]+=1
         ev=o.get("rail_events") or {}
         beam=ev.get("beam") or {}
@@ -599,7 +610,15 @@ def execution_review(rows):
         if job.get("state") in ("confirmed","unconfirmed") and numeric(job.get("elapsed")) and numeric(r.get("observed_at")):
             at=round(r["observed_at"]-job["elapsed"],3)
             sharp[at]=dict(verified=job["state"]=="confirmed",**job)
-    offsets=sum(1 for key in count if isinstance(key,tuple) and key[0]=="counter")
+    for event in ("started","counter","follow_seen"):
+        count[event]=sum(1 for key in count if isinstance(key,tuple) and key[0]==event)
+    fc = None
+    if count["pierce"] or count["finish"]:
+        from calibration.focus_review import measure as focus_measure
+        fc = focus_measure(rows)["count"]
+    if lang == "en":
+        return action_lines(count, sharp, fc), sharp
+    offsets=count["counter"]
     errors=[s["error"] for s in shots.values() if "error" in s]
     lines=[]
     if any(count[k] for k in ("lead","glide","allow","protect","offset","stone","current","notices",
@@ -609,7 +628,7 @@ def execution_review(rows):
                f"俯冲路径参与 {count['glide']} 次走位或翻滚。次数按按键派发计。",
                f"- 滚中允许收刀 {count['allow']} 次，保留防御取消 {count['protect']} 次。"
                f"地面放电影响 {count['current']} 次走位或防御。",
-               f"- 抵消上捞派发 {count['offset']} 次，有成功证据 {offsets} 次。追击派发 {count['follow_sent']} 次，"
+               f"- 抵消上捞派发 {count['offset']} 次，观察到起手 {count['started']} 次，有成功证据 {offsets} 次。追击派发 {count['follow_sent']} 次，"
                f"追击动作回读 {count['follow_seen']} 次。"]
         if count["steered"] or count["early_draw"] or count["early_chain"]:
             lines.append(f"- 接近阶段预先修正转向 {count['steered']} 次，提前拔刀 {count['early_draw']} 次，"
@@ -621,9 +640,7 @@ def execution_review(rows):
                          "只描述窗口内的反应，无法排除同时接触的其他伤害。")
         if count["leap"]:
             lines.append(f"- 历史飞身横扫请求 {count['leap']} 次，确认命中 {count['leap_contact']} 段，随后硬直 {count['leap_reaction']} 段。")
-        if count["pierce"] or count["finish"]:
-            from calibration.focus_review import measure as focus_measure
-            fc=focus_measure(rows)["count"]
+        if fc is not None:
             lines.append(f"- 集中贯穿斩输入 {count['pierce']} 次，追加 {count['finish']} 次。连续样本内配对起手 {fc['paired']} 次，"
                          f"确认命中 {fc['contact']} 段，弱点分支内新出现暴击硬直 {fc['critical']} 次。"
                          "一次连段可能有多个伤害回调。")
@@ -660,7 +677,7 @@ def decision_counts(rows):
     return dict(stages=stages,holds=holds,changes=changes,advisory=advisory)
 
 
-def summarize(path, seconds):
+def summarize(path, seconds, lang="en"):
     rows = []
     with path.open(encoding="utf-8-sig") as stream:
         for line in stream:
@@ -674,7 +691,7 @@ def summarize(path, seconds):
     king = king_hunt_metrics(rows)
     if start is None:
         if opening or wakes or king:
-            return {"name":path.stem,"opening_only":True,"opening":opening,"wakes":wakes,"king":king}
+            return {"name":path.stem,"quest":rows[0].get("quest"),"opening_only":True,"opening":opening,"wakes":wakes,"king":king}
         return None
     begin = rows[start]["elapsed"]
     terminal = next((r["elapsed"] for r in rows[start:] if r.get("phase") in {"complete", "failed"}
@@ -739,8 +756,10 @@ def summarize(path, seconds):
     intents = sum(dispatch.values())
     wheel = sum((r.get("intent") or {}).get("action") == "next_item" and r.get("dispatch") == "sent"
                 for r in rows)
-    execution,sharp=execution_review(rows)
-    requests = {r["item_request"]["at"]: r["item_request"] for r in rows
+    execution,sharp=execution_review(rows, lang)
+    radial=collections.Counter((r.get("intent") or {}).get("action") for r in rows if r.get("dispatch")=="sent"
+                   and (r.get("intent") or {}).get("action") in ("radial_page","radial_use"))
+    requests = {r["item_request"]["at"]: dict(r["item_request"],dispatch=r.get("dispatch")) for r in rows
                 if (r.get("item_request") or {}).get("at") is not None}
     receipts = {r["last_item"]["at"]: r["last_item"] for r in rows
                 if (r.get("last_item") or {}).get("at") in requests}
@@ -765,12 +784,16 @@ def summarize(path, seconds):
                 distance=(min(dist), max(dist)) if dist else None, initial_hp=obs(rows[start])["target_hp"],
                 windows=progress_windows(rows, begin, terminal),
                 arrival=rows[arrival]["elapsed"], first_input=first_input, first_attack=first_attack, first_drop=first_drop,
-                wheel=wheel, item_requests=requests, item_receipts=receipts,
-                final_phase=rows[-1].get("phase"), resumed=start == 0)
+                wheel=wheel, radial=radial, item_requests=requests, item_receipts=receipts,
+                final_phase=rows[-1].get("phase"), outcome=rows[-1].get("outcome"), resumed=start == 0)
 
 
-def report(paths, seconds):
-    summaries = [(p, summarize(p, seconds)) for p in paths]
+def report(paths, seconds, lang="en"):
+    if lang not in ("en", "zh-CN"):
+        raise ValueError("Expected en or zh-CN")
+    summaries = [(p, summarize(p, seconds, lang)) for p in paths]
+    if lang == "en":
+        return english_report(summaries)
     usable = [s for _, s in summaries if s is not None and not s.get("opening_only")]
     lines = ["# 狩猎复盘", ""]
     if usable:
@@ -779,14 +802,15 @@ def report(paths, seconds):
         result = latest["result"] or {}
         loot = latest["loot"] or {}
         outcome = {"complete":"已通关并完成结算", "failed":"任务失败",
-                   "unconfirmed":"未确认通关", "blocked":"运行中止"}.get(latest["final_phase"], "未记录终局")
-        if latest.get("trial_stop"):outcome="短测停止，未等待任务结算"
+                   "unconfirmed":"未确认通关", "blocked":"运行中止",
+                   "clear_only":"已确认通关，自动领取未确认", "trial":"短测停止，未等待任务结算"
+                   }.get(outcome_key(latest), "未记录终局")
         damage_line = f"主猎人命中回调累计 {latest['hit_count']} 次，共 {latest['hunter_damage']:.1f} 伤害。"
         if latest.get("king"):
             full=latest["king"]["full"]
             damage_line=(f"连续可比的前台主猎人回调增加 {full['hits']:.0f} 中、{full['damage']:.1f} 伤害。"
                          if full["callback_time"]>0 else "缺少可比较的前台主猎人伤害回调。")
-        lines += [f"**{goal.get('title', '无言的闪光')}** · {latest['name']} · {outcome}", "",
+        lines += [f"**{goal.get('title_zh') or goal.get('title', '无言的闪光')}** · {latest['name']} · {outcome}", "",
                   f"目标血量从 {latest['target_start']:.1f} 到最后读数 {latest['target_last']:.1f}。"+damage_line]
         version=latest.get("version")
         if version:
@@ -907,7 +931,7 @@ def report(paths, seconds):
     if usable:
         s = usable[-1]
         goal = s["quest"] or {}
-        lines += ["", f"## {goal.get('title', '无言的闪光')} · {goal.get('enemy_name', '煌雷龙')} · 整场动作记录", "",
+        lines += ["", f"## {goal.get('title_zh') or goal.get('title', '无言的闪光')} · {goal.get('enemy_name_zh') or goal.get('enemy_name', '煌雷龙')} · 整场动作记录", "",
                   "按猎人掉血或命中时记录到的怪物动作归组。掉血帧是观察值，可能包含雷击延迟和场地伤害。只计算相邻间隔不超过 0.35 秒的样本。",
                   "", "| 怪物动作 | 动作库 / 编号 | 猎人掉血帧 | 猎人掉血 | 猎人命中 | 猎人伤害 |",
                   "| --- | --- | --- | ---: | ---: | ---: |"]
@@ -916,8 +940,12 @@ def report(paths, seconds):
                 frames = "、".join(data["frames"]) or "—"
                 lines.append(f"| {name} | {bank} / {motion} | {frames} | {data['loss']:.1f} | "
                              f"{data['hits']} | {data['damage']:.1f} |")
-        lines += ["", "## 最近一场的用药与移动", "",
-                  f"整份日志记录到 {s['wheel']} 次滚轮选药。"]
+        lines += ["", "## 最近一场的用药与移动", ""]
+        if s.get("radial"):
+            lines.append(f"轮盘换页 {s['radial']['radial_page']} 次，使用输入 {s['radial']['radial_use']} 次。"
+                         "手柄派发与背包、斩味变化分别核对。")
+        if s["wheel"]:
+            lines.append(f"旧物品栏切换 {s['wheel']} 次。")
         if s["item_requests"]:
             lines += ["", "| 道具 | 主动作 | 请求 | 游戏回读 | 前后净位移 |",
                       "| --- | --- | --- | --- | ---: |"]
@@ -925,11 +953,16 @@ def report(paths, seconds):
                 receipt = s["item_receipts"].get(t, {})
                 distance = receipt.get("distance_m")
                 result = "已生效" if receipt.get("verified") else "未确认"
+                if receipt.get("used") and receipt["used"]!=req["name"]:
+                    result+="（"+ITEM_NAMES.get(receipt["used"],receipt["used"])+"）"
+                sent="已请求" if req.get("accepted") else "已拒绝"
+                if req.get("path")=="gamepad_radial":
+                    sent="轮盘已派发" if req.get("dispatch")=="sent" else "轮盘未派发"
                 primary = {"strafe":"侧移或撤离", "approach":"接近", "use_item":"使用道具"}.get(req["primary"],req["primary"])
                 if req.get("mounted"):
                     primary = "骑乘"
                 lines.append(f"| {ITEM_NAMES.get(req['name'],req['name'])} | {primary} | "
-                             f"{'已派发' if req.get('accepted') else '已拒绝'} | {result} | "
+                             f"{sent} | {result} | "
                              f"{f'{distance:.1f} 米' if numeric(distance) else '—'} |")
         lines += ["", f"## 最近记录 {s['name'][-6:]} 的到场与第一次出手", "",
                   f"首次在地面进入目标根节点 16 米内为 {s['arrival']:.3f} 秒。"
@@ -965,12 +998,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", type=Path, nargs="*", default=[Path(__file__).resolve().parent / "runs"])
     parser.add_argument("--seconds", type=float, default=90)
+    parser.add_argument("--lang", choices=("en", "zh-CN"), default="en",
+                        help="English summary (default) or detailed Simplified Chinese diagnostics.")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         parser.error("--seconds must be positive and finite")
     paths = sorted({f for p in args.paths for f in (p.glob("*.jsonl") if p.is_dir() else [p])})
-    result = report(paths, args.seconds)
+    result = report(paths, args.seconds, args.lang)
     if args.output:
         args.output.write_text(result, encoding="utf-8")
     else:

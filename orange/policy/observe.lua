@@ -10,6 +10,7 @@ local StormGuard=require("orange.storm_guard")
 local Sky=require("orange.sky_rail")
 local Front=require("orange.front_read")
 local Rear=require("orange.rear_attack")
+local Windows=require("orange.instinct_windows")
 local Flow=require("orange.policy.flow")
 local Rules=require("orange.policy.rules")
 local number=Rules.number
@@ -70,6 +71,7 @@ function M.read(self,obs,now,ctx)
     Sky.observe(self,obs,now,move)
     Front.observe(self,obs,now,move)
     Rear.observe(self,obs,now,move)
+    Windows.observe(self,obs,now,move)
     ctx.move,ctx.category,ctx.hunter_move,ctx.plan=move,category,hunter_move,plan
     ctx.prepare,ctx.timeline=prepare,timeline
     return Flow.next

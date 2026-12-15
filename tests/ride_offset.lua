@@ -112,19 +112,12 @@ GS.observe(c,o,1.53,"cDodge")
 assert(o.gs_response.result=="observed")
 print("Riding maintenance, guarded offset follow-ups, roll-to-sheathe and buffered dodge confirmed")
 o,c=obs(),Combat.new()
-local function initial()return 4,20,true end
-local function correct()return 20,20,true end
-local function begin()return {action="use_item",item="whetstone",riding_maintenance=true} end
-local handled,key=Edge.selection(c,o,0,initial,begin())
-assert(handled and key.action=="next_item")
-handled,key=Edge.selection(c,o,.2,correct,nil,"riding to target")
-assert(handled and not key)
-handled,key=Edge.selection(c,o,.35,correct,nil,"riding to target")
-assert(handled and key.action=="use_selected" and c.sharpening)
-c=Combat.new()
-Edge.selection(c,o,0,correct,begin())
-assert(not Edge.selection(c,o,.2,correct,{action="dodge"}))
-assert(not c.sharpen_select and not c.sharpening)
+i=c:step(o,0)
+assert(i and i.riding_maintenance and not i.use_selected)
+Edge.sent(c,o,0)
+o.mounted=false
+Edge.observe(c,o,.1)
+assert(o.sharpening.state=="unconfirmed" and not c.sharpening)
 o,c=melee(),Combat.new()
 o.action_name,o.motion_id,o.action_frame="app.Em0156_00Action.cHookRightWing",266,5.38
 o.hunter_action_name,o.hunter_motion_id,o.hunter_action_frame="app.Wp00Action.cStrongCharge",321,22
@@ -137,4 +130,4 @@ assert(not c:step(o,.38) and o.order_result.state=="continuing")
 o.motion_bank_id,o.motion_id,o.action_frame=2,226,14
 i=c:step(o,.84)
 assert(i and i.action=="tackle")
-print("Whetstone: confirmed selection and combat interruption; hook: hold, confirm, tackle passed")
+print("Mounted tool receipt and hook transition passed")

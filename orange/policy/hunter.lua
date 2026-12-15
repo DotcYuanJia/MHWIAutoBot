@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- Great Sword state, cancel windows and measured startup delays.
 local great_sword_windows=require("orange.gs_windows")
 local GSDefense=require("orange.gs_defense")
@@ -35,6 +36,12 @@ local function gs_window(obs, action, route)
 end
 
 local function input_ready(obs, action, route)
+    if route=="dodge" and obs.target_profile=="rey_dau"
+        and (action=="cStepUpWallDash" or action=="cStepUpCancel") then
+        local bit=GSPlan.measured(obs,route)
+        if bit and (bit.open or bit.pre) then return true end
+        if obs.move_action_enabled==false or obs.cancel_pre_dodge==false then return false end
+    end
     -- 20/338 (from precision guard) can only release the offset at
     -- f72. A dodge token here was ignored at f62 in f06b5a.
     if action=="cParryCharge" and obs.weapon_type==0 and obs.hunter_motion_bank_id==20
@@ -51,6 +58,11 @@ local function input_ready(obs, action, route)
         if route=="guard" and GSPlan.guard(obs,action) then return true end
     end
     if route=="dodge" and action and obs.target_profile=="rey_dau" then
+        -- The unarmed 55 clip has no weapon tracks. A can only start
+        -- another roll after its exit. A missing PRE flag is not a pass.
+        if action=="cDodge" and obs.drawn==false and obs.hunter_motion_id==55
+            and (obs.hunter_motion_bank_id==0 or obs.hunter_motion_bank_id==1)
+            and obs.move_action_enabled==false and (obs.hunter_action_frame or 99)<20 then return false end
         if action:match("^cPorterDismount") and obs.move_action_enabled==false then return false end
         if action=="cEscapeDodge" or action=="cEscapeDodgeLand" then return false end
         if obs.cancel_pre_dodge==false and ((action:match("^cDodge") and not action:match("^cDodgeTo"))
@@ -78,6 +90,7 @@ end
 local function recovering(obs, name)
     if obs.damage_action == true then return true end
     if not name then return false end
+    if obs.prone and name:match("^cLandSmash") then return true end
     -- All eight observed revivals kept the move flag set during a
     -- fixed-length two-part animation. Permit buffering near its end.
     if name=="cFeintDieStand" and obs.hunter_motion_bank_id==7 then
@@ -125,7 +138,7 @@ local function shoulder_delay(obs,hunter)
         return
     end
     if not charging[hunter] then return end
-    if obs.gs_flags and obs.gs_tracks and obs.gs_tracks.slot==0 and obs.quest_id==450
+    if obs.gs_flags and obs.gs_tracks and obs.gs_tracks.slot==0 and ReyTarget.assigned(obs)
         and obs.target_profile=="rey_dau" and obs.target_legendary==2 then
         local frames,route=GSPlan.shoulder(obs,hunter)
         if route=="charge" then return frames end
@@ -144,7 +157,7 @@ end
 
 local function guard_delay(obs,hunter)
     if charging[hunter] then return end
-    if obs.gs_flags and obs.gs_tracks and obs.gs_tracks.slot==0 and obs.quest_id==450
+    if obs.gs_flags and obs.gs_tracks and obs.gs_tracks.slot==0 and ReyTarget.assigned(obs)
         and obs.target_profile=="rey_dau" and obs.target_legendary==2 and obs.drawn then
         local delay=GSPlan.guard(obs,hunter)
         if delay then return delay/60 end

@@ -1,3 +1,4 @@
+local Attention=require("orange.rey_target")
 -- Read-only control samples for the assigned Rey Dau. No retained shell
 -- or collider objects. The warning, beam and ground child are distinct.
 local Rail={}
@@ -277,7 +278,7 @@ function Rail.reset() watch,ground=nil,nil end
 function Rail.sample(o,now,lean)
     o.ground_status,o.ground_diag=nil,nil
     local move=(o.action_name or ""):match("([%w_]+)$")
-    if o.playing~=true or o.quest_id~=450 or o.target_legendary~=2 or not o.target_found
+    if o.playing~=true or not Attention.assigned(o) or o.target_legendary~=2 or not o.target_found
         or o.target_profile~="rey_dau" or not o.target_unique_index or not o.target_object_address
         or not o.target_position or not o.distance or o.distance>70 then
         Rail.reset()

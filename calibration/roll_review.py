@@ -4,6 +4,10 @@ from collections import Counter
 import json
 from pathlib import Path
 from statistics import median
+if not __package__:
+    import sys
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from autobot.quests import rey_mission
 
 SHEATH={"cWpMoveOff":"移动收刀","cWpDodgeOff":"翻滚收刀","cWpOff":"原地收刀"}
 START={"cWpMoveOff":51,"cWpDodgeOff":40}
@@ -30,8 +34,7 @@ def short(value):
 def valid(r):
     o=r.get("obs") or {}
     return (r.get("foreground") is True and o.get("target_found") is True
-            and o.get("playing") is True and o.get("quest_id")==450
-            and str((r.get("quest") or {}).get("asset_id","600100"))=="600100"
+            and o.get("playing") is True and rey_mission(o,r.get("quest"))
             and not o.get("loading") and o.get("target_unique_index",-1)>=0
             and o.get("health") is not None)
 
@@ -41,10 +44,10 @@ def continuous(r,q):
     if (r.get("boot"),r.get("session"))!=(q.get("boot"),q.get("session")):return False
     if not 0<q["elapsed"]-r["elapsed"]<=.65+1e-9:return False
     x,y=r["obs"],q.get("obs") or {}
-    if valid(q):return x["target_unique_index"]==y["target_unique_index"]
+    if valid(q):return x["target_unique_index"]==y["target_unique_index"] and x["quest_id"]==y["quest_id"]
     return (q.get("foreground") is True and not y.get("loading") and y.get("health")==0
-            and y.get("quest_id") in (None,-1,450)
-            and str((q.get("quest") or {}).get("asset_id","600100"))=="600100"
+            and y.get("quest_id") in (None,-1,x["quest_id"])
+            and rey_mission(x,q.get("quest"))
             and y.get("target_unique_index") in (None,-1,x["target_unique_index"])
             and (y.get("failed") is True or short(y.get("hunter_action_name")).startswith("cDie")))
 
@@ -100,7 +103,7 @@ def review(rows):
 
 
 def summarize(paths):
-    report=["# 无言的闪光 · 收刀与回避","","按 0.65 秒以内的相邻、同一目标、同一会话前台记录统计，"
+    report=["# 历战王煌雷龙 · 收刀与回避","","按 0.65 秒以内的相邻、同一目标、同一会话前台记录统计，"
             "结算丢失目标时仅接纳紧邻的明确死亡。掉血前一条是收刀动作，仅表示时间相邻。"
             "指令只计已派发的翻滚，回读在首次受击、下一次防御指令、采样中断或 0.65 秒时截止。"
             "预输入可能在几百毫秒后才生效。动作出现不证明成功躲过。","",""

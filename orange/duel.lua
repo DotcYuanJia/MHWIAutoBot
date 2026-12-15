@@ -1,4 +1,5 @@
--- Controller-specific close combat for 600100. Keep aiming separate from
+local ItemBusy=require("orange.policy.items").busy
+-- Controller-specific close combat for the assigned Rey Dau events. Keep aiming separate from
 -- permission to attack: the input layer preserves the original release edge.
 local D={}
 local Ground=require("orange.discharge")
@@ -6,6 +7,8 @@ local Life=require("orange.action_lifecycle")
 local Attention=require("orange.rey_target")
 local Finish=require("orange.finishers")
 local GS=require("orange.gs_planner")
+local Defense=require("orange.gs_defense")
+local Terrain=require("orange.field_route")
 local abs,min,max=math.abs,math.min,math.max
 local function angle(n) return (n+180)%360-180 end
 local function clamp(n,l,h)return max(l,min(h,n))end
@@ -16,14 +19,11 @@ local lock={cCharge=true,cStrongCharge=true,cSpiritCharge=true,cIdleToCharge=tru
     cTackle=true,cSpiritSideSlash=true,cStrongSideSlash=true,cWpMoveOn=true}
 local aim_order={attack=true,charge=true,offset=true,secondary=true,tackle=true,focus_strike=true}
 local function active(c,o)
-    -- A queued buff is not an animation. Only the observed mobile
-    -- runner or an existing blade action may ignore its delayed receipt.
+    -- A receipt alone cannot lock the blade after control has returned.
     local h=c.hunter_move
-    local waiting=o.item_pending and not ((o.pending_item_name=="might_seed" or o.pending_item_name=="demon_powder"
-        or o.exchange and o.exchange.stage=="topple" and (o.health_ratio or 0)>=.40
-            and (o.pending_item_name=="dust_of_life" or o.pending_item_name=="lifepowder"))
-        and (o.drawn and lock[h] or o.move_action_enabled and (h=="cDash" or h=="cRun")))
-    return c.config and c.config.input_backend=="gamepad" and o.quest_id==450
+    local waiting=ItemBusy(o) and not (o.drawn and lock[h]
+        or o.move_action_enabled and (h=="cDash" or h=="cRun"))
+    return c.config and c.config.input_backend=="gamepad" and Attention.assigned(o)
         and o.target_profile=="rey_dau" and o.target_legendary==2 and o.target_id==23
         and o.target_unique_index and o.target_object_address and o.target_found and o.weapon_type==0
         and o.mounted==false and not (o.loading or o.ending or o.result or o.prone or o.damage_action
@@ -71,6 +71,73 @@ function D.reset_line(c,o)
     local yaw=angle(p.yaw+sign*arc)
     o.duel={choice="down_reset",part="head",yaw=yaw,rel=p.rel,left=o.exchange.frames}
     return yaw,p.yaw
+end
+
+-- The hunter often passes through the horn on the high Focus Strike.
+-- Reface during the remaining animation rather than starting a true
+-- charge at the old heading. The direct follow-up has already had its
+-- chance on this frame. Never override it, a defense, or a live field.
+function D.pierce_line(c,o,t,h,m)
+    if h~="cPenetrateSlashHighHitWeakGround" and h~="cPenetrateSlashHighHitWeakGroundR"
+        and h~="cPenetrateSlashHighHitFinish" and h~="cPenetrateSlashHitWeak" then return end
+    local id,f=o.hunter_motion_id,o.hunter_action_frame
+    local x=o.exchange
+    if not f or f<36 or o.hunter_motion_bank_id~=20 or not x or x.reserve
+        or not active(c,o) or not o.drawn or not clear(o) or o.ground_events or o.beam_events
+        or o.guard_active or o.gs_sensor_error or o.slinger_aim_active or c.block_carry
+        or c.tackle_setup or c.offset_cast or c.charge_until or c.recovery_sent
+        or c.pierce_follow==c.hunter_since or o.aim_candidate_uid~=o.target_unique_index
+        or (o.health_ratio or 0)<.38 or (o.aim_age or 1)>.18 then return end
+    local stagger=x.stage=="topple" or x.stage=="stagger"
+    if not stagger and m~="cDamagePrePointHit" and m~="cDamageMin" then return end
+    local w=Defense.window(h,id,"dodge")
+    if not w then return end
+    local p=D.point(c,o)
+    -- During 3/79 the joint rises more than ten metres above the
+    -- hunter. Track its bearing in the ground plane. This grants a
+    -- reposition only; reach and Y permission are re-read on landing.
+    if o.head_age and o.head_age>=0 and o.head_age<=.15 and o.head_distance
+        and o.head_bearing_deg and o.head_facing_bearing_deg and o.head_height
+        and (o.head_height>=-1.25 and o.head_height<=3.6 or stagger and (x.frames or 0)>=155)
+        and o.head_distance>=abs(o.head_height)
+        and (o.head_distance<=6 or not p or stagger and (x.frames or 0)>=155) then
+        local d=math.sqrt(math.max(0,o.head_distance^2-o.head_height^2))
+        if d>=1.2 and d<=17 then
+            p={kind="head",d=d,yaw=o.head_bearing_deg,rel=o.head_facing_bearing_deg}
+        end
+    end
+    if not p or p.d<1 or p.d>17 or not p.rel then return end
+    local roll=GS.measured(o,"dodge")
+    if stagger and (x.frames or 0)>=155 and f>=w[1] and (f<=w[3] or roll and roll.open)
+        and roll and roll.index==3 and (roll.pre or roll.open) and o.cancel_pre_dodge~=false
+        and (o.stamina_ratio or 0)>=.46 and t>=(c.next_evade or 0)
+        and (p.d>=6.7 or p.d>=2.1 and abs(p.rel)>65) then
+        local yaw=p.yaw
+        if p.d<6.7 then
+            local arc=math.deg(math.acos(clamp((p.d*p.d+16-3.2^2)/(8*p.d),-1,1)))
+            yaw=angle(p.yaw+(p.rel<0 and arc or -arc))
+        end
+        local map=Terrain.opening_roll(o,yaw)
+        if map then
+            c.recovery_sent,c.next_evade=true,t+.55
+            o.duel={choice="pierce_roll",part=p.kind,yaw=yaw,left=x.frames,terrain=map}
+            return c:emit(t,.14,"dodge","close during the confirmed focus-strike exit",
+                {move_yaw=yaw,direction="forward",duration=.14,steer_degrees=clamp(p.yaw*.5,-24,24),
+                    close_route="pierce_roll"})
+        end
+    end
+    if (c.aim_again or 0)>t or abs(p.yaw)<6 and (abs(p.rel)<26 or o.focus_active) then return end
+    local yaw=clamp(p.yaw*.74,-39,39)
+    c.aim_again=t+.075
+    o.duel={choice="pierce_face",part=p.kind,yaw=p.yaw,rel=p.rel,left=x.frames}
+    -- A second RB in the early resolve window can end the multi-hit
+    -- attack. Move the camera only until that window has closed.
+    local finish=Defense.window(h,id,"finish")
+    if finish and f<=finish[3] then
+        return c:emit(t,.045,"turn","frame the next cut during focus strike",{degrees=yaw})
+    end
+    return c:emit(t,.045,"blade_aim","face the live joint on focus-strike exit",
+        {track_blade=true,blade_yaw=yaw})
 end
 
 -- a7c512 L2208. A real strong hit on a passing wing, but the head
@@ -412,9 +479,39 @@ function D.keep_on_fall(c,o,t,h,m)
     return true
 end
 
--- A real 237->216 route (84 ms in both local pad-independent trials).
--- Use the wider, shorter attack only when the 248 heavy hit cannot fit.
+-- The primary after a strong tackle (category 2, index 17) can cost
+-- over 3.5 s before impact. If only a short confirmed opening remains,
+-- take the normal rising slash via a tap instead of waiting out 217.
+-- A tap is an attack, not an attempted or confirmed offset.
+local function quick_rise(c,o,t,h)
+    local x,f=o.exchange,o.hunter_action_frame
+    if not x or not x.frames or x.reserve or x.frames>170
+        or not (x.stage=="roar" or x.stage=="stagger" or x.stage=="topple" or x.stage=="tail_end")
+        or o.hunter_motion_bank_id~=20 or o.hunter_motion_id~=217 or not f or f<30 or f>75
+        or not active(c,o) or not o.drawn or not clear(o) or o.ground_events or o.beam_events
+        or o.guard_active or o.slinger_aim_active or o.gs_sensor_error or o.target_airborne
+        or c.charge_until or c.offset_cast or c.tackle_setup or c.strong_end==c.hunter_since
+        or (o.health_ratio or 0)<.46 or (o.stamina_ratio or 0)<.25 or GS.chain(o,h)~="spirit" then return end
+    local pre=max(0,42-f)
+    local bit=GS.measured(o,"offset")
+    -- The first action visible in 215 after a short release can already
+    -- be f26. In a stable roar with spare health take a ten-frame
+    -- risk margin, but retain the larger budget for a moving stagger.
+    local need=x.stage=="roar" and (o.health_ratio or 0)>=.70 and 102 or 112
+    if x.frames<need+pre or not bit or not (bit.open or bit.pre) then return end
+    local p=D.point(c,o)
+    if not p or p.weak or p.d>3.85 or p.height>2.85 or abs(p.yaw)>35 or abs(p.rel)>38
+        or not Ground.commit(o,t,"cut",pre/60) then return end
+    c.strong_end,c.next_chain=c.hunter_since,t+.35
+    o.duel={choice="quick_rise",part=p.kind,rel=p.rel,left=x.frames}
+    if o.offense then o.offense.goal="quick_rise" end
+    return c:emit(t,.33,"attack","tap rising slash in a short tackle opening",{quick_rise=true,duration=.105})
+end
+
 function D.short_end(c,o,t,h,m)
+    if h=="cTackle" then return quick_rise(c,o,t,h) end
+    -- A real 237->216 route (84 ms in both local pad-independent trials).
+    -- Use the wider, shorter attack only when the 248 heavy hit cannot fit.
     if h~="cStrongVerticalSlash" or o.hunter_motion_id~=237 or o.hunter_motion_bank_id~=20
         or not active(c,o) or not o.drawn or not clear(o) or o.ground_events or o.beam_events
         or c.charge_until or c.offset_cast or c.strong_end==c.hunter_since
@@ -552,12 +649,17 @@ end
 -- in a true slash while the root travelled over 70 m. On the observed
 -- exit clips, use the legal running cancel before ordinary target scoring.
 function D.depart(c,o,t,h,m)
-    if not c.config or c.config.input_backend~="gamepad" or m~="cTakeOffDashTurn"
-        or o.quest_id~=450 or o.target_profile~="rey_dau" or o.target_legendary~=2 or o.target_id~=23
+    local leaving=o.rey_ai and (o.rey_ai.state==8 or o.rey_ai.state==9)
+    local takeoff=m=="cTakeOffDashTurn" and
+        (o.motion_bank_id==1 and (o.motion_id==101 or o.motion_id==102 or o.motion_id==124 or o.motion_id==125)
+        or leaving and o.motion_bank_id==50 and o.motion_id and o.motion_id>=101 and o.motion_id<=104)
+    local leaving_roar=leaving and m=="cRoarShort" and o.motion_bank_id==4
+        and (o.motion_id==63 or o.motion_id==64) and (o.action_frame or 0)>=130
+    if not c.config or c.config.input_backend~="gamepad" or not (takeoff or leaving_roar)
+        or not Attention.assigned(o) or o.target_profile~="rey_dau" or o.target_legendary~=2 or o.target_id~=23
         or o.in_combat~=false or not o.target_found or not o.target_unique_index or not o.target_object_address
-        or o.weapon_type~=0 or o.mounted~=false or o.prone or o.damage_action or o.item_pending
+        or o.weapon_type~=0 or o.mounted~=false or o.prone or o.damage_action or ItemBusy(o)
         or o.loading or o.ending or o.wakeup or not o.distance or o.distance>28 or not o.bearing_deg
-        or o.motion_bank_id~=1 or (o.motion_id~=101 and o.motion_id~=102 and o.motion_id~=124 and o.motion_id~=125)
         or not clear(o) or o.ground_events or o.beam_events or o.gs_sensor_error or o.guard_active
         or c.tackle_setup or c.offset_cast or c.charge_until or t<(c.guard_until or 0) then return end
     if h=="cStrongVerticalSlash" and o.hunter_motion_id==237 and o.hunter_motion_bank_id==20 then
@@ -675,7 +777,7 @@ function D.rail_guard(c,o,t,h,m,delay)
         and b.sector and o.target_unique_index==o.beam_uid and b.age and b.age>=0 and b.age<=.53
         and (b.direct_gap or 99)<-.55 and (b.fan_gap or 99)<-.18 and b.lead and b.lead>=.088 and b.lead<=.236
         and (o.stamina_ratio or 0)>=.58 and (o.stamina or 0)>=68 and (o.health or 0)>=54
-        and not (o.ground_escape or o.storm or o.rail_escape or o.item_pending or o.gs_sensor_error
+        and not (o.ground_escape or o.storm or o.rail_escape or ItemBusy(o) or o.gs_sensor_error
             or c.offset_cast or c.charge_until or o.body_attack_read_error or (o.body_attack_shapes or 0)>0)
         and abs(o.facing_bearing_deg)<=90 then
         o.duel={choice="guard_both_rays",gap=b.direct_gap,fan=b.fan_gap,left=b.lead}

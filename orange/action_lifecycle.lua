@@ -3,7 +3,7 @@
 local L={}
 local starts={cIdleToCharge=true,cWpMoveOn=true,cCharge=true,cStrongCharge=true,
     cSpiritCharge=true,cVerticalSlash=true,cStrongVerticalSlash=true,cSpiritVerticalSlash=true,
-    cSideSlash=true,cTackle=true,cParryCharge=true,cIdleToParryCharge=true,
+    cSideSlash=true,cTackle=true,cParryCharge=true,cIdleToParryCharge=true,cUpSlash=true,
     cPenetrateSlashHigh=true,cStealthAttack=true,cStealthJumpAttack=true,
     cParrySlash=true,cParrySlashForward=true,cCloseMove=true,cCloseSlash=true,
     cSpiritSideSlash=true,cStrongSideSlash=true,cStrike=true,cPenetrateSlash=true,cPenetrateSlashR=true,
@@ -29,7 +29,14 @@ function L.observe(c,o,now)
     elseif p.sustain and h==p.hunter and h==p.expected and now-p.at>=.15 then
         state="continuing"
     elseif h and h~=p.hunter and (starts[h] or h:match("^cPenetrateSlash")) then
-        if p.action=="focus_strike" and not h:match("^cPenetrateSlash") then state="other_branch"
+        if p.action=="offset" then
+            if h=="cParryCharge" or h=="cIdleToParryCharge" or h=="cParrySlash"
+                or h=="cParrySlashForward" then state="observed"
+            else state="other_branch" end
+        elseif p.quick_rise then
+            if h=="cUpSlash" then state="observed"
+            elseif h~="cParryCharge" and h~="cIdleToParryCharge" then state="other_branch" end
+        elseif p.action=="focus_strike" and not h:match("^cPenetrateSlash") then state="other_branch"
         elseif p.action=="charge" and p.expected and h~=p.expected then
             if h=="cIdleToCharge" or h=="cWpMoveOn" then p.transition=h
             elseif h=="cTackle" or h:find("Slash",1,true) then state="other_branch" end
@@ -37,7 +44,8 @@ function L.observe(c,o,now)
     end
     if not state and now-p.at>(p.transition and 1.35 or .95) then state="unconfirmed" end
     if state then
-        o.order_result={id=p.id,action=p.action,state=state,elapsed=now-p.at,from=p.hunter,observed=h}
+        o.order_result={id=p.id,action=p.action,state=state,elapsed=now-p.at,from=p.hunter,observed=h,
+            quick_rise=p.quick_rise}
         c.order_pending=nil
     else p.last=now end
 end
@@ -98,7 +106,8 @@ function L.record(c,o,now,intent,detail)
     end
     if attack[a] then
         c.order_pending={id=c.order_id,at=now,last=now,hunter=short(o.hunter_action_name),sustain=intent.sustain,
-            action=a,uid=o.target_unique_index,expected=a=="charge" and c.charge_action or nil}
+            action=a,uid=o.target_unique_index,expected=a=="charge" and c.charge_action or nil,
+            quick_rise=intent.quick_rise}
     end
 end
 return L

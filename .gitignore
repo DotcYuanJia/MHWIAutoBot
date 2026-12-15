@@ -18,3 +18,8 @@ calibration/实测.md
 *.mkv
 *.wav
 *.zip
+*.jsonl
+*.wav.partial
+capture/*.obj
+capture/*.pdb
+/quests.candidate.json

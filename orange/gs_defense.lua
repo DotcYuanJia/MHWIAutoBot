@@ -11,7 +11,8 @@ local rolls={
     [62]={name="cDodgeRight",guard={10,38,68}, tackle={15,35,68},dodge={48,68,68},sheathe={0,55,68}},
     [63]={name="cDodgeBack", guard={10,50,81}, tackle={25,49,77},dodge={57,78,81},sheathe={0,62,81}},
 }
-local exit_roll={cWpDodgeOff={20,40,85},cWpMoveOff={18,51,114}}
+local Stow=require("orange.stow")
+local exit_roll=Stow.windows
 rolls[60].offset={15,39,71}
 rolls[61].offset={15,30,68}
 rolls[62].offset={15,30,68}
@@ -68,7 +69,7 @@ function GS.roll_exit(o,h,move,intent)
     local w=GS.window(h,o.hunter_motion_id,"sheathe")
     local f=o.hunter_action_frame
     if not w or type(f)~="number" then return end
-    local delay=math.max(0,w[2]-f)+exit_roll.cWpDodgeOff[2]+6
+    local delay=math.max(0,w[2]-f)+Stow.delay(o,true)*60+6
     local chain=o.threat_timeline or {}
     local plan=o.combat_plan or {}
     local danger=chain.phase or chain.takeoff or o.rey_spark_frame or o.rail_escape
@@ -193,6 +194,8 @@ function GS.expect(c,o,now,input)
     end
     local lead=(o.combo_defense or {}).start or o.tackle_lead_frames
         or (w and math.max(0,w[2]-(o.hunter_action_frame or 0))) or 0
+    local lock=a=="dodge" and Stow.lock(o,h)
+    if lock then lead=lock*60 end
     if a=="guard" and c.guard_until then lead=math.max(lead,60*(c.guard_until-now-.25)) end
     c.expected_defense={action=a,uid=o.target_unique_index,at=now,move=o.action_name,
         clip=o.motion_id,from=h,frame=o.hunter_action_frame,was_active=observed(o,a,h),

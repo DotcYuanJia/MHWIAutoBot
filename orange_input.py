@@ -2,6 +2,7 @@
 
 import atexit
 import ctypes
+from autobot.quests import rey_mission
 from ctypes import wintypes
 import math
 from pathlib import Path
@@ -48,7 +49,7 @@ _RIDE_ACTIONS = {"ride_weapon":"cBattleRideMove", "ride_brace":"cBattleRideDamag
 def valid_ride_input(action, obs, phase):
     if action not in _RIDE_ACTIONS:
         return True
-    return (phase == "hunt" and isinstance(obs, dict) and obs.get("quest_id") == 450
+    return (phase == "hunt" and isinstance(obs, dict) and rey_mission(obs)
             and obs.get("target_profile") == "rey_dau" and obs.get("playing") is True
             and obs.get("target_found") is True and obs.get("mounted") is False
             and obs.get("hunter_motion_bank_id") == 16

@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- The head alone can swing across a stationary hunter. Use two separate
 -- joint reads, the body-to-head basis and actual collision evidence.
 local R={}
@@ -17,7 +18,7 @@ local frontal={cStungun=true,cBladeSlam=true,cRailgun=true,cRailgunMiddle=true,c
 local hook={cHookLeftWing=true,cHookRightWing=true,cHook=true}
 local single={[225]=true,[226]=true,[78]=true,[79]=true,[128]=true,[129]=true}
 local function pilot(c,o)
-    return c.config and c.config.input_backend=="gamepad" and o.quest_id==450 and o.target_id==23
+    return c.config and c.config.input_backend=="gamepad" and ReyTarget.assigned(o) and o.target_id==23
         and o.target_legendary==2 and o.target_profile=="rey_dau" and o.target_found and o.target_unique_index
         and o.target_object_address and o.in_combat and o.mounted==false and o.weapon_type==0
         and o.bearing_deg and o.facing_bearing_deg and o.distance and o.distance<=20

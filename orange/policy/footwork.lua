@@ -2,6 +2,7 @@
 local Pressure=require("orange.pressure")
 local Exchange=require("orange.exchange")
 local Duel=require("orange.duel")
+local GSPlan=require("orange.gs_planner")
 local Sky=require("orange.sky_rail")
 local Rules=require("orange.policy.rules")
 local number,draw_directions=Rules.number,Rules.draw_directions
@@ -65,6 +66,23 @@ function M.step(self,obs,now,ctx)
             if sector then direction=draw_directions[sector+1] end
         end
         local movement = {direction=direction, forward=advance, sprint=(obs.drawn == false or escape_sprint) and stamina_ok, duration=0.38}
+        -- Keep the next guard facing the actual command after a jab.
+        -- A long back-step here turned the hunter 150 degrees away by
+        -- the next touch. Only replace otherwise idle defensive footwork.
+        if ctx.offense and king=="thrust_windup" and not timely and not nearby_shape and not body_eta
+            and not (ground or spark or close_beam or obs.storm or obs.slinger_aim_active or self.charge_until)
+            and (hunter=="cAttackToWalk" or hunter=="cAttackToWalkLater" or hunter=="cGuardReaction_Tech"
+                or hunter=="cAimWalk" or hunter=="cAimIdle" or hunter=="cMove")
+            and obs.bearing_deg and math.abs(obs.bearing_deg)<86 and GSPlan.thrust_line(obs) then
+            movement.sprint,movement.forward,movement.face_step=false,false,true
+            movement.duration=.13
+            movement.move_yaw=obs.bearing_deg+(self.side=="left" and -52 or 52)
+            movement.steer_degrees=math.max(-28,math.min(28,obs.bearing_deg*.78))
+            return self:emit(now,.08,"strafe","keep facing the next electric thrust",movement)
+        end
+        if ctx.face_after_step and not timely and not nearby_shape and not ground and not spark then
+            movement.steer_degrees=ctx.face_after_step
+        end
         local chain=obs.rey_chain
         if space=="step" and not close_beam then
             if not glide_contact then

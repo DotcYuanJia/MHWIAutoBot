@@ -1,9 +1,96 @@
 -- Empirical horizontal displacements. Never substitutes for observed
 -- activation, a real body collider, terrain contact or the reach test.
 local data=require("orange.rey_paths")
+local Target=require("orange.rey_target")
+local Field=require("orange.field_route")
+local Ground=require("orange.discharge")
 local M={}
 local function angle(x)return (x+180)%360-180 end
 local function valid(p)return p and type(p.x)=="number" and type(p.z)=="number" end
+
+-- For 650002 derive the crossing line from the current pass. The 450
+-- path table below deliberately does not describe these trajectories.
+local passes={cBladeGlideFromGlide=true,cToBladeGlideFromGroundAttack=true,
+    cBladeGlideFromGlideToGround=true,cToBladeGlideFromGroundToGroundAttack=true,
+    cBladeGlideToGround=true}
+function M.observe_pass(c,o,t,m)
+    o.roll_line=nil
+    if not passes[m] or o.quest_asset_id~="650002" or not Target.assigned(o)
+        or o.mounted or not o.target_object_address or not o.bearing_deg
+        or not valid(o.target_position) or not valid(o.player_position) then
+        c.pass_sample=nil
+        return
+    end
+    local r,p,s=o.target_position,o.player_position,c.pass_sample
+    local dt=s and t-s.at
+    if not s or s.uid~=o.target_unique_index or s.owner~=o.target_object_address
+        or s.move~=m or dt<=0 or dt>.16 then
+        c.pass_sample={at=t,x=r.x,z=r.z,move=m,uid=o.target_unique_index,owner=o.target_object_address}
+        return
+    end
+    if dt<.022 then return end
+    local dx,dz=r.x-s.x,r.z-s.z
+    s.x,s.z,s.at=r.x,r.z,t
+    local step=math.sqrt(dx*dx+dz*dz)
+    local speed=step/dt
+    if speed<9 or speed>75 then s.dx,s.dz=nil,nil;return end
+    dx,dz=dx/step,dz/step
+    local stable=s.dx and dx*s.dx+dz*s.dz>.91
+    s.dx,s.dz=dx,dz
+    if not stable or o.motion_bank_id~=2 then return end
+    local rx,rz=r.x-p.x,r.z-p.z
+    local along=-(rx*dx+rz*dz)
+    local across=rx*dz-rz*dx
+    if along<2 or along>26 or math.abs(across)>10 then return end
+    local cam=math.atan(rz,rx)-math.rad(o.bearing_deg)
+    local right=math.deg(math.atan(dz,dx)-cam)+90
+    -- Keep the selected side through a near-centre pass. The sampled
+    -- root crossed the centreline by 0.42 m within a single frame.
+    if not s.sign or not s.adjusted and math.abs(across)>1.45 then
+        s.sign=math.abs(across)>.42 and (across>0 and 1 or -1)
+            or (math.abs(angle(right))<90 and 1 or -1)
+    end
+    local sign=s.sign
+    o.roll_line={yaw=angle(right+(sign<0 and 180 or 0)),eta=along/speed,
+        speed=speed,along=along,across=across}
+end
+
+-- A "best" eight-way score can still describe a collision in every
+-- direction. Keep proven escapes; for a failed pass prefer the outward
+-- normal and recheck persistent discharge points after the roll.
+function M.pass_roll(c,o,t,h,q)
+    local s,i=o.roll_line,o.motion_id
+    if not s or not q or q.uid~=o.target_unique_index or q.source~="active"
+        or q.state~="intercept" or q.overlap or q.request~=o.body_attack_set
+        or q.request~=q.danger_set or q.tracks~=q.total or not q.at or t<q.at or t-q.at>.065
+        or q.roll and q.roll.clear or not (q.request==0 and (i==166 or i==26)
+            or q.request==7 and (i==167 or i==27)) or o.beam_risk or o.storm
+        or o.rail_escape or o.ground_escape or o.ground_sensor_error or o.body_attack_read_error
+        or c.offset_cast or c.charge_until or o.guard_active then return end
+    if s.eta>.68 or not q.entry or (q.gap or 0)<1 then return end
+    local yaw=s.yaw
+    if o.ground_events then
+        if not o.drawn then return end
+        yaw=Ground.chase_exit(o,t,yaw,0)
+        if not yaw then return end
+    end
+    if not Field.opening_roll(o,yaw) then return end
+    -- First activation can give a one-frame velocity spike. The body
+    -- in 8fa389 was still 14 m away and 166 had not yet become 26.
+    local old=c.pass_sample
+    if (i==166 or i==167) and (q.gap or 0)>9 and (o.body_attack_distance or 0)>9
+        and s.eta>.29 and (q.closing_speed or 0)>s.speed*1.75 and q.entry>.07
+        and not o.ground_events and old and not old.adjusted
+        and (o.move_action_enabled or h=="cAttackToWalk" or h=="cAttackToWalkLater") then
+        old.adjusted=true
+        s.choice="step"
+        return "step",yaw
+    end
+    if not q.roll or not q.roll.sector or q.roll.clear~=false or not q.roll.margin
+        or q.roll.margin>-.12 or math.abs(angle(q.roll.sector*45-yaw))<62 then return end
+    s.choice,s.prior="cross",q.roll.sector
+    return "cross",yaw
+end
 
 function M.read(o,lead)
     if not lead or o.target_profile~="rey_dau" or o.quest_id~=450 or not o.target_found

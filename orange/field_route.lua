@@ -1,6 +1,10 @@
+local ItemBusy=require("orange.policy.items").busy
+local ReyTarget=require("orange.rey_target")
 -- Short route corrections on ST101. Nodes are on-foot recordings, not
 -- a complete collision map. Missing cells do not imply obstacles.
 local grid=require("orange.rey_floor")
+local Defense=require("orange.gs_defense")
+local Stow=require("orange.stow")
 local F={}
 local abs,min,max,sqrt=math.abs,math.min,math.max,math.sqrt
 local step={2048,2049,1,-2047,-2048,-2049,-1,2047}
@@ -27,7 +31,7 @@ local function origin(p)
 end
 local function samples(o,yaw,span)
     local p,r=o.player_position,o.target_position
-    if not valid(p) or not valid(r) or not o.bearing_deg then return 0 end
+    if not valid(p) or not valid(r) or not o.bearing_deg then return -1 end
     local cam=math.atan(r.z-p.z,r.x-p.x)-math.rad(o.bearing_deg)
     local dx,dz=math.cos(cam+math.rad(yaw)),math.sin(cam+math.rad(yaw))
     local count,peak=0,0
@@ -36,7 +40,7 @@ local function samples(o,yaw,span)
         local v=grid[key(p.x+dx*d,p.z+dz*d)]
         if v then
             local dy=abs(v[2]-p.y)
-            if v[6]==1 or dy>1.3+.26*d then return 0 end
+            if v[6]==1 or dy>1.3+.26*d then return -1 end
             peak=max(peak,dy)
             count=count+1
         end
@@ -45,6 +49,104 @@ local function samples(o,yaw,span)
 end
 function F.can_roll(o,yaw,span)
     return samples(o,yaw,span or 4.5)>=2
+end
+
+-- A is an edge, but the stick is sampled at the actual transition.
+-- A guard exit at f4 needs another 11 frames to enter the roll. Keep
+-- the chosen world heading until that transition, without pressing A
+-- again or blocking a new attack/defence from the game-side planner.
+local steering={turn=true,approach=true,strafe=true,blade_aim=true,sprint=true}
+function F.roll_input(c,o,t,h,i,note)
+    o.roll_buffer=nil
+    local held=c.roll_heading
+    if not c.config or c.config.input_backend~="gamepad" or not ReyTarget.assigned(o)
+        or o.quest_asset_id~="650002" or o.mounted~=false or not o.target_unique_index
+        or not o.target_object_address or o.prone or o.damage_action or o.slinger_aim_active
+        or o.hunter_motion_bank_id~=20 or not o.hunter_action_frame or o.gs_sensor_error
+        or o.weapon_type~=0 then c.roll_heading=nil;return i,note end
+    local id,frame=o.hunter_motion_id,o.hunter_action_frame
+    local a=i and i.action
+    if held then
+        local valid=t>=held.at and t<held.stop and held.owner==o.target_object_address
+            and held.uid==o.target_unique_index and held.id==id and held.h==h
+            and frame>=held.frame-1 and not (o.gs_response and o.gs_response.result=="observed")
+        if valid and (not a or steering[a] and not (i.side_item or i.use_selected)) then
+            local delta=held.cam and o.camera_yaw_deg and wrap(o.camera_yaw_deg-held.cam) or 0
+            o.roll_buffer={stage="stick",from=h,left=held.stop-t,yaw=wrap(held.yaw-delta)}
+            if i then c.next_input=min(c.next_input or t,t+.034) end
+            if t-held.at>=.12 and abs(delta-held.delta)>7 then
+                held.delta=delta
+                return {action="strafe",move_yaw=o.roll_buffer.yaw,duration=max(.05,held.stop-t)},
+                    "retain buffered roll heading as the view turns"
+            end
+            return nil,"keep the buffered roll stick until the cancel opens"
+        end
+        c.roll_heading=nil
+    end
+    if a~="dodge" or i.dive or not h then return i,note end
+    local w=Defense.window(h,id,"dodge")
+    local tr=o.gs_tracks
+    local bit=tr and tr.slot==0 and (tr.dodge_bits or tr.dodge)
+    local yaw=i.move_yaw or headings[i.direction]
+    if not yaw or not w or frame<w[1] or frame>=w[2] or not bit or bit.index~=3
+        or bit.source~="bits" or not bit.pre or bit.open then return i,note end
+    local delay=Stow.lock(o,h) or (w[2]-frame)/60
+    local span=min(.49,delay+.105)
+    if span<=(i.duration or .16) then return i,note end
+    i.duration=span
+    c.roll_heading={h=h,id=id,frame=frame,at=t,stop=t+span,yaw=yaw,cam=o.camera_yaw_deg,
+        delta=0,owner=o.target_object_address,uid=o.target_unique_index}
+    o.roll_buffer={stage="pre",from=h,left=span,yaw=yaw}
+    return i,note
+end
+
+-- Preserve an actual solved escape. For a left/right fallback, check
+-- the height change along the whole roll. In 41c2f8 a "walked" cell
+-- was still 1.88 m below the hunter and A turned into cJump.
+function F.roll_lane(c,o,t,h,i)
+    o.roll_terrain=nil
+    local prior=c.roll_probe
+    if prior and (prior.uid~=o.target_unique_index or prior.owner~=o.target_object_address
+        or t<prior.at or t-prior.at>.64 or o.mounted) then c.roll_probe=nil;prior=nil end
+    if prior then
+        if h and h:find("^cDodge") then prior.rolled=true end
+        if prior.rolled and h=="cJump" then
+            o.roll_terrain={result="jump",elapsed=t-prior.at,attempt=prior.direction}
+            c.roll_probe=nil
+        end
+    end
+    if not i or i.action~="dodge" or o.quest_asset_id~="650002" or o.target_id~=23
+        or o.mounted or not ReyTarget.assigned(o) or not valid(o.player_position)
+        or not valid(o.target_position) or not o.bearing_deg then return end
+    local q=o.hit_forecast
+    if (i.direction=="right" or i.direction=="left") and not i.move_yaw and not i.dive
+        and not i.instinct and not i.close_route and not o.ground_events and not o.beam_events
+        and not (o.storm or o.ground_escape or o.beam_risk or o.rail_escape or o.rey_spark_frame)
+        and not (q and (q.entry or q.eta or q.overlap or q.roll or q.source=="active"))
+        and not (o.exchange and o.exchange.slam_source) then
+        local yaw=headings[i.direction]
+        local n,dy=samples(o,yaw,4.4)
+        if n<0 or n>=2 and dy>1.32 then
+            local k,other=samples(o,-yaw,4.4)
+            if k==3 and other<.72 then
+                local alt=i.direction=="left" and "right" or "left"
+                o.roll_terrain={from=i.direction,to=alt,drop=dy,other=other}
+                i.direction=alt
+            end
+        end
+    end
+    c.roll_probe={uid=o.target_unique_index,owner=o.target_object_address,at=t,
+        direction=i.direction or i.move_yaw}
+end
+
+-- In a confirmed long knockdown an unmapped patch is not a wall.
+-- Keep the distinction explicit and still reject any observed edge.
+function F.opening_roll(o,yaw)
+    local n,dy=samples(o,yaw,4.3)
+    if n<0 then return end
+    if n>=2 then return "walked" end
+    if dy<=1.3 and math.abs(o.player_position.y-o.target_position.y)<=1
+        and not (o.pursuit and o.pursuit.block) then return "level_unmapped" end
 end
 
 -- A missing floor cell is unknown. Prefer an actually walked, flatter
@@ -108,7 +210,7 @@ end
 
 local function tracked(c,o)
     return c.config and c.config.input_backend=="gamepad" and o.target_profile=="rey_dau"
-        and o.quest_id==450 and o.target_id==23 and o.target_legendary==2 and o.weapon_type==0
+        and ReyTarget.assigned(o) and o.target_id==23 and o.target_legendary==2 and o.weapon_type==0
         and o.target_found and o.target_object_address and o.target_unique_index and o.in_combat
         and o.mounted==false and valid(o.player_position) and valid(o.target_position)
         and o.bearing_deg and (o.distance or 99)<34 and (o.target_hp or 0)>0 and (o.health_ratio or 0)>0
@@ -124,7 +226,7 @@ local function clear(c,o,t)
     return not (o.rail_escape or o.beam_risk or o.beam_events or o.ground_events or o.ground_escape
         or o.storm or o.rey_spark_frame or o.body_attack_read_error or o.ground_sensor_error
         or live and (live.entry or live.eta) or (o.body_attack_shapes or 0)>0
-        or o.guard_active or o.prone or o.damage_action or o.item_pending or o.roar_frames_left
+        or o.guard_active or o.prone or o.damage_action or ItemBusy(o) or o.roar_frames_left
         or c.charge_until or c.tackle_setup or c.offset_cast or c.block_carry or c.rescue
         or o.wing_plan or c.wing_plan and c.wing_plan.last and o.rey_tempo and c.wing_plan.serial==o.rey_tempo.serial
             and t>=c.wing_plan.last and t-c.wing_plan.last<.25
@@ -171,7 +273,7 @@ function F.guide(c,o,t,h,i,note)
     if locks(o) then s.lock=s.lock or t else s.lock=nil end
     -- Flash aiming may replace an approach after the decision step.
     -- The stationary interval while LT is held is intentional.
-    if o.slinger_aim_active or o.item_pending or o.sharpening or i and (i.use_selected or i.side_item or i.rear_step) then
+    if o.slinger_aim_active or ItemBusy(o) or o.sharpening or i and (i.use_selected or i.side_item or i.rear_step) then
         s.path,s.push,s.stall=nil,nil,nil
         return i,note
     end

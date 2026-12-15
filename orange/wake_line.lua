@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- Choose a reachable side of a sleeping Rey. The floor grid contains
 -- observed travel, not collision geometry. Recheck the actual slope and
 -- player displacement even on lines with full floor coverage.
@@ -66,7 +67,7 @@ local function choose(r,o,reroute)
     return true
 end
 function W.step(r,o,t,hx,hz,d,action)
-    if o.quest_id~=450 or o.target_id~=23 or o.target_legendary~=2 or o.motion_id~=41
+    if not ReyTarget.assigned(o) or o.target_id~=23 or o.target_legendary~=2 or o.motion_id~=41
         or r.stage~="space" or r.retry or r.alternate or r.started or not r.ax or not r.az
         or not ok(o.player_position) or not ok(o.head_position) or (o.head_age or 1)>.18
         or (r.confirmed or 0)>#(o.barrel_entities or {}) then return end

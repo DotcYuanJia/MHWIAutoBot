@@ -190,7 +190,7 @@ def controller_metrics(rows):
     aims=Counter()
     for r in rows:
         o=r.get("obs") or {}
-        if not r.get("foreground") or o.get("quest_id")!=450 or not o.get("target_found"):continue
+        if not valid(r):continue
         uid=o.get("target_unique_index")
         if uid is None:continue
         key=(r.get("session"),r.get("boot"),uid)

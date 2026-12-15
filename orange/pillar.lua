@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- Field interaction only. Do not change a gimmick, monster or damage
 -- value. A live selected GameObject must verify the LT+B hook.
 local P={}
@@ -8,7 +9,7 @@ function P.step(c,o,t,allow)
     local q=o.rock_scan
     if not c or not allow or c.pillar_fired or not q or q.status~="loaded"
         or not q.uid or q.uid_target~=o.target_unique_index or not o.target_found
-        or o.quest_id~=450 or o.target_id~=23 or o.target_legendary~=2 or not o.playing
+        or not ReyTarget.assigned(o) or o.target_id~=23 or o.target_legendary~=2 or not o.playing
         or o.drawn~=false or o.mounted~=false or not o.in_combat or o.weapon_type~=0
         or o.damage_action or o.prone or o.wakeup or o.item_pending or o.ending or o.loading
         or q.launched or q.slinger==false or not q.at or t<q.at or t-q.at>.105

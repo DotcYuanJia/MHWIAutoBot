@@ -1,9 +1,14 @@
+local ReyTarget=require("orange.rey_target")
 -- Use the present motion window and remaining startup time to choose a block or roll.
 local Rey=require("orange.rey")
 local Discharge=require("orange.discharge")
 local Exchange=require("orange.exchange")
+local Landing=require("orange.landing")
 local Response=require("orange.gs_response")
+local Stow=require("orange.stow")
+local Clearance=require("orange.clearance")
 local HitPolicy=require("orange.hit_policy")
+local Forecast=require("orange.hit_forecast")
 local Flow=require("orange.policy.flow")
 local Rules=require("orange.policy.rules")
 local number,draw_directions=Rules.number,Rules.draw_directions
@@ -93,16 +98,36 @@ function M.timing(self,obs,now,ctx)
         end
     end
     if timed_shot and not fireball and shot.release and obs.target_profile=="rey_dau"
-        and obs.target_legendary==2 and obs.quest_id==450 and obs.target_found and not nearby_shape then
+        and obs.target_legendary==2 and ReyTarget.assigned(obs) and obs.target_found and not nearby_shape then
         -- 0c9c62 at 2043.18/2183.91 s: immediate rolls were sent
         -- 14-15 frames before creation and expired before contact.
         -- Keep the old buffering margin on locked transitions only.
         local w=gs_window(obs,hunter,"dodge")
         local startup=w and number(obs.hunter_action_frame) and
             math.max(0,w[2]-obs.hunter_action_frame) or (obs.move_action_enabled and 0 or 10)
+        local stow=Stow.lock(obs,hunter)
+        if stow then startup=60*stow end
         local target=math.max(shot.window[1],shot.release-4-math.ceil(startup))
         local distant,geometry=Exchange.distant(obs,move)
         if distant and startup==0 then target=math.max(target,distant) end
+        -- Keep a free runner on the selected exit line a few frames
+        -- longer when it's the delayed ground burst, not the beam core,
+        -- that encloses them. Direct overlaps and committed cancels keep
+        -- the earlier window and re-evaluate on the next sample.
+        local risk=obs.beam_risk
+        if move=="cToRailgunAttack" and startup==0 and obs.drawn==false and obs.mounted==false
+            and (hunter=="cDash" or hunter=="cRun" or hunter=="cDashTurn")
+            and obs.move_action_enabled and not (obs.ground_escape or obs.storm or ctx.body_eta)
+            and self.config.input_backend=="gamepad" and obs.beam_uid==obs.target_unique_index
+            and risk and risk.family=="large" and risk.count==2 and risk.source=="terrain"
+            and risk.stage=="warning" and (risk.age or 1)<=((risk.impact_gap or 0)<-4 and .64 or .5)
+            and risk.sector and risk.scores
+            and ((risk.direct_gap or -99)>.80 or (risk.direct_gap or -99)>0
+                and (risk.impact_gap or 0)<-4 and risk.lead and risk.lead<.105)
+            and (risk.impact_gap or 99)<.35
+            and risk.impact_gap<risk.direct_gap-.3 and (risk.scores[risk.sector+1] or 99)<1 then
+            target,geometry=math.max(target,shot.release),"delayed_ground_impact"
+        end
         window={target,shot.window[2]}
         obs.rail_timing={release=shot.release,roll_at=target,buffer=startup,
             geometry=startup==0 and geometry or nil}
@@ -145,6 +170,8 @@ function M.step(self,obs,now,ctx)
     local nearby_shape,spark,timed_shot,direction=ctx.nearby_shape,ctx.spark,ctx.timed_shot,ctx.direction
     local dive,hunter,frame,id=ctx.dive,ctx.hunter,ctx.frame,ctx.id
     local timely,window,wing=ctx.timely,ctx.window,ctx.wing
+    local free=Clearance.body(self,obs,now,ctx)
+    if free then return Clearance.advance(self,obs,now,free) end
     local cancel_charge=self.charge_until and charging[hunter]
     if self.charge_until then self.charge_until = nil end
     local guard_start = obs.weapon_type == 0 and obs.drawn == true and guard_delay(obs,self.hunter_move) or nil
@@ -186,6 +213,16 @@ function M.step(self,obs,now,ctx)
             and Exchange.wait_roll(self,obs,now,hunter,move,hit) then
             return nil,"time roll for measured body entry"
         end
+        if not guard and not cancel_charge and not close_beam and not timed_shot and not ground and not dive
+            and self.config.input_backend=="gamepad" then
+            local mode,sector=Discharge.glide_roll(obs,now,hunter,move,direction,hit)
+            if mode=="guard" then
+                self.body_reacted,self.guard_until,self.next_evade=true,now+.19,now+.12
+                return self:emit(now,.08,"guard","keep the confirmed block off the return discharge",
+                    {continue_guard=true,duration=.21})
+            end
+            if mode=="roll" then direction=draw_directions[sector+1] end
+        end
         if not guard and move=="cBladeSlam" and not cancel_charge and not ground and not spark then
             local mode,index=Response.slam(self,obs,now,hunter,move,hit)
             if mode=="wait" then return nil,"reserve free roll for crossing wing" end
@@ -199,6 +236,44 @@ function M.step(self,obs,now,ctx)
                 self.next_evade=now+.083
                 return self:emit(now,.082,"strafe","step clear of delayed current",
                     {direction=draw_directions[side+1],duration=.18,sprint=not obs.drawn and (obs.stamina_ratio or 0)>=.24})
+            end
+        end
+        if not guard and not dive and not ground and not spark and not timed_shot and not close_beam
+            and not cancel_charge and obs.ground_events and self.config.input_backend=="gamepad" then
+            local free=Discharge.delayed_roll(obs,now,hunter,direction)
+            if free then direction=draw_directions[free+1] end
+        end
+        if not guard and not dive and not close_beam and not timed_shot and not cancel_charge
+            and obs.ground_escape and self.config.input_backend=="gamepad" then
+            local crossing=Discharge.glide_crossing(obs,now,move,hit)
+            if crossing then direction=draw_directions[crossing+1] end
+        end
+        if not guard and not dive and not close_beam and not timed_shot and not cancel_charge
+            and not ground and not spark and hit and hit.route_limited and self.config.input_backend=="gamepad" then
+            direction=Exchange.cross_pass(obs,now,move,hit) or direction
+        end
+        local roll_yaw
+        if not guard and not dive and not ground and not spark and not cancel_charge and not timed_shot
+            and not close_beam and hit and hit.danger_set==2 and hit.state=="uncertain"
+            and self.config.input_backend=="gamepad" and (hunter=="cMove" or hunter=="cAimWalk"
+                or hunter=="cIdle" or hunter=="cGuardEnd" and (obs.hunter_action_frame or 0)>=16
+                or hunter=="cAttackToWalk" or hunter=="cAttackToWalkLater") then
+            for n,label in ipairs(draw_directions) do
+                if direction==label then
+                    local k=Forecast.sweep_exit(hit,n-1)
+                    if k then direction=draw_directions[k+1] end
+                    break
+                end
+            end
+        end
+        if not guard and not cancel_charge and not dive and not ground and not spark and not timed_shot
+            and not close_beam and self.config.input_backend=="gamepad" and obs.roll_line then
+            local mode,yaw=Landing.pass_roll(self,obs,now,hunter,hit)
+            if mode=="step" then
+                return self:emit(now,.038,"strafe","step across the pass before the blade arrives",
+                    {move_yaw=yaw,duration=.12,sprint=obs.drawn==false})
+            elseif mode=="cross" then
+                roll_yaw,direction=yaw,draw_directions[math.floor((yaw+22.5)/45)%8+1]
             end
         end
         self.evaded = true
@@ -218,7 +293,7 @@ function M.step(self,obs,now,ctx)
         if dive then obs.rail_escape.response="dive" end
         return self:emit(now, 0.15, "dodge", dive and "sprint dive away from short railgun" or
             nearby_shape and "evade approaching monster collider" or move,
-            {direction = direction,dive=dive or nil})
+            {direction = direction,move_yaw=roll_yaw,dive=dive or nil})
     end
     ctx.direction=direction
     return Flow.next

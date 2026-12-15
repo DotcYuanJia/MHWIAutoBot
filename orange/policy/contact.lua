@@ -1,6 +1,8 @@
 -- Contact tracking and the guard, tackle and offset windows of a committed action.
 local GSDefense=require("orange.gs_defense")
+local Attention=require("orange.rey_target")
 local GSPlan=require("orange.gs_planner")
+local Stow=require("orange.stow")
 local Offset=require("orange.offset")
 local HitPolicy=require("orange.hit_policy")
 local Duel=require("orange.duel")
@@ -61,24 +63,44 @@ local sweep_leaf = {
     cSlashRightDouble = 87, cToSlashLeftDoubleSecond = 87,
 }
 
-function M:plan_offset(obs, now, move, nearby)
+function M:plan_offset(obs, now, move, nearby, first)
     -- The controller plans both wings from a single activation. Never
     -- let the older fixed-delay input bypass a rejected intercept.
     if Wing.selected(self,obs,move) then return end
     local leaf = sweep_leaf[move]
     if Duel.after_parry(self,obs,now,move) then return end
     local pad=self.config.input_backend=="gamepad" and obs.target_profile=="rey_dau"
+    -- A movement transition can appear for one observation after a
+    -- primary tap. Y+B on that frame became a normal draw, not 474.
+    if pad and self.order_pending and self.order_pending.action=="attack"
+        and now>=self.order_pending.at and now-self.order_pending.at<.18 then return end
+    if obs.quest_asset_id=="650002" and not leaf and not first then return end
+    if obs.quest_asset_id=="650002" and pad and not Attention.assigned(obs) then return end
     local delay = offset_delay(obs, self.hunter_move)
-    if pad and not delay and self.hunter_move=="cAimWalk" and obs.hunter_motion_bank_id==21
+    if pad and not delay and (self.hunter_move=="cAimWalk" or first and self.hunter_move=="cAimWalkStop"
+        and obs.aim_type==3) and obs.hunter_motion_bank_id==21
         and obs.focus_active and obs.move_action_enabled and obs.gs_flags and not obs.gs_flags.guard_locked then
         delay=.06
     end
+    local initiative=first==true
+    if pad and Offset.body_tell(move,obs) and Attention.assigned(obs) then
+        local id=obs.hunter_motion_id
+        local bit=GSPlan.measured(obs,"offset")
+        local h=self.hunter_move or ""
+        if not Offset.clear_for_body(self,obs,now) or obs.guard_active or h:match("^cGuard")
+            or obs.hunter_motion_bank_id==20 and (id==338 or id==345 or id==346)
+            or ((obs.gs_clock or {}).frozen or 0)>.07
+            or (Hunter.slash_chain[h] or GSPlan.roll(h,id)) and bit and not (bit.pre or bit.open) then return end
+    elseif initiative then
+        return
+    end
     if pad and not nearby and self.offset_tried_at~=self.move_started and not self.offset_cast then
-        local hold,set,lead,follow=Offset.intercept(self,obs,now,move,delay)
+        local hold,set,lead,follow=Offset.intercept(self,obs,now,move,delay,initiative)
         if hold then
             self.offset_tried_at=self.move_started
-            self.offset_cast={move=move,follow=follow,ack=now+delay+.38,release=now+hold,
-                finish=now+hold+1.02,set=set,uid=obs.target_unique_index,owner=obs.target_object_address}
+            self.offset_cast={move=move,follow=follow,windup=obs.motion_id,bank=obs.motion_bank_id,
+                ack=now+delay+.38,release=now+hold,finish=now+hold+1.02,set=set,
+                uid=obs.target_unique_index,owner=obs.target_object_address}
             Offset.begin(self,obs,now,move,hold,set,lead)
             obs.duel={choice="intercept",set=set,hold=hold,lead=lead}
             return self:emit(now,.08,"offset","meet advancing body with rising slash",{duration=hold})
@@ -86,7 +108,7 @@ function M:plan_offset(obs, now, move, nearby)
     end
     if nearby or self.offset_tried_at == self.move_started or self.charge_until
         or obs.weapon_type ~= 0 or obs.drawn ~= true or obs.distance > 11
-        or not number(obs.health_ratio) or obs.health_ratio < 0.60
+        or not number(obs.health_ratio) or obs.health_ratio < (initiative and .53 or .60)
         or not number(obs.stamina_ratio) or obs.stamina_ratio < 0.25
         or not number(obs.facing_bearing_deg) or math.abs(obs.facing_bearing_deg) > 52
         or not number(obs.aim_distance) or obs.aim_distance > 8 then return nil end
@@ -105,7 +127,7 @@ function M:plan_offset(obs, now, move, nearby)
         return
     end
     if not leaf then
-        local hold,set,lead=Offset.short_tell(obs,move,delay)
+        local hold,set,lead=Offset.short_tell(obs,move,delay,initiative)
         if not hold then return end
         if set==6 and self.hunter_move=="cVerticalSlash" and obs.hunter_motion_bank_id==20
             and obs.hunter_motion_id==213 and (obs.hunter_action_frame or 0)>=39 and obs.exchange
@@ -114,11 +136,13 @@ function M:plan_offset(obs, now, move, nearby)
             -- contacts. Start the arc 4f sooner, preserving the f30
             -- release plus input allowance on the preceding 474.
             local old=hold
-            hold=math.min(old,math.max(delay+.57,old-4/60))
+            hold=math.min(old,math.max(Offset.charge_floor(obs,delay),delay+.57,old-4/60))
             obs.exchange.arc_lead=(old-hold)*60
         end
         self.offset_tried_at=self.move_started
-        self.offset_cast={move=move,ack=now+delay+.38,release=now+hold,finish=now+hold+1.02,set=set}
+        self.offset_cast={move=move,windup=obs.motion_id,bank=obs.motion_bank_id,
+            ack=now+delay+.38,release=now+hold,finish=now+hold+1.02,set=set,
+            uid=obs.target_unique_index,owner=obs.target_object_address}
         Offset.begin(self,obs,now,move,hold,set,lead)
         return self:emit(now,.09,"offset","offset incoming "..move,{duration=hold})
     end
@@ -160,6 +184,14 @@ function M:protect_combo(o,now,left,set,source,move)
     local old=self.route_pending
     if old and (old.uid~=o.target_unique_index or now<old.at or now>old.expires
         or old.source~=source or old.move~=move or old.set~=set) then old=nil;self.route_pending=nil end
+    -- An RT buffered into the tail of 213 or 237 may still need more
+    -- than .18 s. Let it reach the observed guard animation. A fresh
+    -- hit or another action owns the next decision as usual.
+    if old and old.route=="guard" and old.wait and now<=old.wait and now<(self.guard_until or 0)
+        and not o.guard_active and not o.just_guard_action and not (o.damage_action or o.prone)
+        and self.expected_defense and self.expected_defense.action=="guard" then
+        return nil,"await buffered guard until the physical cancel opens"
+    end
     local route,start=GSPlan.decide(o,h,left,set,source)
     if not route then return end
     if old then
@@ -187,6 +219,21 @@ function M:protect_combo(o,now,left,set,source,move)
         return
     end
     if route=="roll" then
+        local lock=Stow.lock(o,h)
+        if lock and source=="body" and lock>0 and left>=start and left<=start+8
+            and now>=self.next_evade and not (o.ground_escape or o.storm or o.beam_risk or o.rail_escape)
+            and (self.guard_until or 0)<=now then
+            local hit=o.hit_forecast
+            local bit=GSPlan.measured(o,"dodge")
+            local line=hit and hit.entry and hit.source=="active" and hit.uid==o.target_unique_index
+                and hit.at==o.body_attack_at and hit.danger_set==set and HitPolicy.route(hit,"roll")
+            if line and line.clear and line.sector and bit and bit.index==3 and (bit.pre or bit.open) then
+                self.evaded,self.next_evade=true,now+lock+.52
+                o.combo_defense={route="roll",from=h,lead=left,start=start,request=set,source=source}
+                return self:emit(now,.12,"dodge","buffer roll from measured sheathing motion",
+                    {direction=draw_directions[line.sector+1],duration=.14})
+            end
+        end
         -- Do not throw away the only usable pre-roll on a strong cut.
         -- On 0f370c L6337 the solver chose roll at 20/237 f60.75 but
         -- fell through to a strafe. The next sample already had 4f left.
@@ -217,6 +264,7 @@ function M:protect_combo(o,now,left,set,source,move)
     self.evaded,self.next_evade=true,now+.33
     if route=="guard" then
         local hold=math.min(1.22,math.max(.34,left/60+.22))
+        self.route_pending.wait=math.min(self.route_pending.expires,now+left/60+.045)
         self.guard_until=now+hold
         o.guard_contact_eta=left/60
         return self:emit(now,.09,"guard","guard at combo contact",{duration=hold+.045,combo_source=source})

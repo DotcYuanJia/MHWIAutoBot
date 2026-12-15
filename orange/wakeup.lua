@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- Great Sword wake-up. One plan per continuous sleep on the same monster.
 -- The tail is often the closest part during sleep. All distances here are
 -- horizontal distances from the live Head joint, never from the nearest part.
@@ -14,7 +15,7 @@ local idle = {cIdle=true,cRunStop=true,cMoveStop=true,cDashStop=true,cWalkStop=t
 -- Enter only after the Seikret delivered us to the actual body. A
 -- distant sighting of 4/41 must never consume the approach budget.
 local function nest(o)
-    return o.quest_id==450 and o.target_id==23 and o.target_anatomy=="rey_dau" and o.target_legendary==2
+    return ReyTarget.assigned(o) and o.target_id==23 and o.target_anatomy=="rey_dau" and o.target_legendary==2
         and o.target_found and o.target_unique_index and short(o.action_name)=="cSleep" and o.sleep_self==true
         and o.motion_bank_id==4 and o.motion_id==41 and o.mounted==false and (o.distance or 99)<=21
 end
@@ -34,7 +35,7 @@ function Wake.dismount(o,a)
     -- sleeping target kept regenerating while waiting for a 13 m stop.
     return a=="cPorterRideIdle" and o.mounted==true and not o.item_pending
         and o.move_action_enabled==true and o.target_found and o.target_unique_index
-        and o.quest_id==450 and o.target_id==23 and o.target_legendary==2 and o.target_anatomy=="rey_dau"
+        and ReyTarget.assigned(o) and o.target_id==23 and o.target_legendary==2 and o.target_anatomy=="rey_dau"
         and o.weapon_type==0 and o.sleep_self==true and short(o.action_name)=="cSleep"
         and o.motion_bank_id==4 and o.motion_id==41 and (o.distance or 99)<=18.5
         and point(o.head_position) and (o.head_age or 1)<=.17 and math.abs(o.head_height or 99)<=5.5
@@ -162,7 +163,7 @@ end
 -- oscillating around an exact walk waypoint for ten seconds. Accept a
 -- wider stance only if the actual projected drop is on the far side.
 local function settled_drop(r,o,now,hx,hz,d,error)
-    if o.quest_id~=450 or o.target_id~=23 or o.target_legendary~=2 or o.motion_id~=41
+    if not ReyTarget.assigned(o) or o.target_id~=23 or o.target_legendary~=2 or o.motion_id~=41
         or d>2.05 or d<.8 or error>1.14 or (o.head_age or 1)>.16 or o.barrel_can_place~=true
         or not o.head_facing_bearing_deg or o.head_height< -1 or o.head_height>3 then return false end
     local clear,along,radius=drop_clear(r,o,hx,hz,d)
@@ -178,7 +179,7 @@ end
 -- an uncredited 300 was followed by a further 1.4 s of sleeping 4/41.
 -- Stop placement and recheck the real loop before committing any input.
 local function recheck_sleep(r,o,t)
-    if r.started or r.nest or o.quest_id~=450 or o.target_id~=23 or o.target_legendary~=2
+    if r.started or r.nest or not ReyTarget.assigned(o) or o.target_id~=23 or o.target_legendary~=2
         or o.motion_bank_id~=4 or o.motion_id~=41 or o.sleep_active~=true or not o.target_found
         or not o.hit_tracking or not r.baseline or o.hit_count~=r.baseline
         or not o.target_hp or o.target_hp<=0 or not r.hp then return false end
@@ -307,7 +308,7 @@ function Wake.flank(r,o,ux,uz,actual_range)
     local h=o.head_position
     if r.retry or r.alternate and not (r.line and r.line.adjusted) or not h
         or not o.head_height or o.head_height< -1.46
-        or o.head_height>1.72 or o.quest_id~=450 or o.target_id~=23 or o.target_legendary~=2
+        or o.head_height>1.72 or not ReyTarget.assigned(o) or o.target_id~=23 or o.target_legendary~=2
         or not o.target_found or o.motion_bank_id~=4 or o.motion_id~=41
         or (o.head_age or 1)>.16 or not point(o.target_position) then return end
     -- be0595 L5957..58. A -30 degree draw from 8.63 m still caught
@@ -641,7 +642,7 @@ function Wake:step(o,now,a)
         -- a8f64d: at the first settled stance the jaw was already
         -- 3.6 m above us. The alternate rose to 4.5 m and cost 5 s.
         -- Keep the barrels and let the closer draw use their opening.
-        if self.pad and o.quest_id==450 and o.target_id==23 and o.target_legendary==2
+        if self.pad and ReyTarget.assigned(o) and o.target_id==23 and o.target_legendary==2
             and o.head_height>3.45 and r.confirmed>0 then
             r.steep_height=o.head_height
             return finish(r,"steep approach")

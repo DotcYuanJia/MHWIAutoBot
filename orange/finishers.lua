@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- The game reports the Great Sword Focus Strike as PENETRATE_SLASH.
 -- Only the actual hunter animation and damage callbacks acknowledge a request.
 local F={}
@@ -109,8 +110,11 @@ end
 
 -- The general weak-point selector and cannon-specific head alignment
 -- use the same trigger. A prediction can steer the view, never press RB.
-function F.trigger(c,o,now,h,part,reason)
-    if not weak[part] or not c.melee_focus or not o.drawn or o.slinger_aim_active
+function F.trigger(c,o,now,h,part,reason,paired)
+    local pair=paired and part=="active_head" and o.horn_window and o.horn_window.live
+        and o.horn_window.claim and c.config.input_backend=="gamepad" and o.drawn==true
+        and o.focus_active==false and not o.aim_active and o.aim_candidate_uid==o.target_unique_index
+    if not weak[part] or not (c.melee_focus or pair) or not o.drawn or o.slinger_aim_active
         or o.gs_sensor_error or o.guard_active or c.charge_until or (c.next_focus_strike or 0)>now
         or (o.enemy_intent and o.enemy_intent.change_requested) or o.ground_escape
         or o.aim_candidate_uid and o.aim_candidate_uid~=o.target_unique_index then return end
@@ -156,9 +160,19 @@ local function follow(c,o,now,h,f,id,d,rel,recovery)
     return c:emit(now,.3,"attack","chain out of focus strike",{duration=.12})
 end
 
+function F.buffered(c,o,now,h)
+    local job=c.finisher
+    local f=o.hunter_action_frame
+    if job and job.kind=="pierce" and not job.started and job.expires and now<job.expires
+        and job.uid==o.target_unique_index and job.from==h and job.clip==o.hunter_motion_id
+        and (not job.entry or f and f<=job.entry+6) then
+        o.focus_buffer={entry=job.entry,from=h,at=job.at,frame=f}
+        return true
+    end
+end
 function F.step(c,o,now,h,move,part,recovery)
     if not h or not o.target_found or not o.target_unique_index or o.target_profile~="rey_dau"
-        or o.quest_id~=450 or o.weapon_type~=0 or o.mounted~=false or not o.drawn
+        or not ReyTarget.assigned(o) or o.weapon_type~=0 or o.mounted~=false or not o.drawn
         or c.charge_until or o.damage_action or o.prone or o.wakeup or o.ground_escape
         or (o.health_ratio or 0)<=.25 or (o.body_attack_distance or 99)<4.5
         or (o.enemy_intent and o.enemy_intent.change_requested) then return end
@@ -169,12 +183,7 @@ function F.step(c,o,now,h,move,part,recovery)
     local rel=part and part.relative or o.facing_bearing_deg
     local label=part and part.kind or o.aim_kind
     local pierce=h:match("^cPenetrateSlash")
-    local job=c.finisher
-    if job and job.kind=="pierce" and not job.started and now<job.expires and
-        job.from==h and job.clip==id and (not job.entry or f<=job.entry+6) then
-        o.focus_buffer={entry=job.entry,from=h,at=job.at,frame=f}
-        return nil,"reserve buffered focus strike"
-    end
+    if F.buffered(c,o,now,h) then return nil,"reserve buffered focus strike" end
     if pierce and finish[id] and f>=finish[id] and f<finish[id]+48
         and (h:find("HitWeak",1,true) or h:find("Hit",1,true) and c.finisher and c.finisher.weak_hit)
         and c.melee_focus and now>=(c.finish_after or 0) then

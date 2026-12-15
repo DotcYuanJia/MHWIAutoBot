@@ -37,11 +37,11 @@ class WakeReportTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"example.jsonl"
             p.write_text(json.dumps(sample(0))+"\n", encoding="utf-8")
-            self.assertNotIn("眠爆", report([p],90))
-            self.assertNotIn("开局潜袭", report([p],90))
+            self.assertNotIn("眠爆", report([p],90,lang="zh-CN"))
+            self.assertNotIn("开局潜袭", report([p],90,lang="zh-CN"))
             p.write_text(json.dumps(sample(1,sneak={"state":"monster_engaged","attempts":0}))+"\n",
                          encoding="utf-8")
-            output=report([p],90)
+            output=report([p],90,lang="zh-CN")
             self.assertIn("开局潜袭请求 0 次", output)
             self.assertNotIn("眠爆", output)
 

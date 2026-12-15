@@ -1,3 +1,5 @@
+local ItemBusy=require("orange.policy.items").busy
+local ReyTarget=require("orange.rey_target")
 -- Prospective opening against the paired wing sweep and head thrust.
 -- A prior can buy one short draw. It never starts a true charge or
 -- assumes that a block, shoulder or counter has actually landed.
@@ -26,7 +28,7 @@ local function cursor(o,t,id)
     return p.index,p.row,a.branch
 end
 local function pilot(c,o)
-    return c.config and c.config.input_backend=="gamepad" and o.quest_id==450 and o.target_id==23
+    return c.config and c.config.input_backend=="gamepad" and ReyTarget.assigned(o) and o.target_id==23
         and o.target_legendary==2 and o.target_profile=="rey_dau" and o.weapon_type==0 and o.in_combat
         and o.mounted==false and o.target_found and o.target_unique_index and o.target_object_address
         and o.distance and o.distance<28 and o.target_hp and o.target_hp>0 and o.rey_tempo
@@ -34,6 +36,7 @@ local function pilot(c,o)
             or o.failed or o.prone or o.damage_action or o.wakeup or o.sleep_active)
 end
 local function predict(o,t,m)
+    if o.quest_asset_id=="650002" then return end
     local id,b,f=o.motion_id,o.motion_bank_id,o.action_frame
     if m=="cDash" and b==50 and id>=19 and id<=22 and f>=6 and f<=24 then
         local index,row,branch=cursor(o,t,36)
@@ -106,7 +109,7 @@ end
 local function clear(c,o,t)
     local e=o.enemy_intent
     return (o.health_ratio or 0)>=.53 and (o.stamina_ratio or 0)>=.36 and (o.stamina or 0)>=42
-        and not (o.item_pending or o.slinger_aim_active or o.guard_active or o.gs_sensor_error
+        and not (ItemBusy(o) or o.slinger_aim_active or o.guard_active or o.gs_sensor_error
             or o.guard_sensor_error or o.rail_escape or o.beam_events or o.storm
             or o.ground_escape or o.body_attack_read_error or (o.body_attack_shapes or 0)>0 or o.rey_spark_frame
             or o.rey_attention and o.rey_attention.source=="retargeting" or o.ground_sensor_error

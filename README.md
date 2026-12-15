@@ -2,11 +2,14 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [MIT](LICENSE)
 
-An offline solo hunting bot for **Monster Hunter Wilds** on Steam. One Great Sword hunter and a Palico handle the quest from acceptance to carving, rewards and return to camp.
+An experimental offline hunting bot for **Monster Hunter Wilds** on Steam. One Great Sword hunter and a Palico accept the quest, track the target, fight, carve and collect rewards. Input stops when the results screen closes.
 
-**A Silent Flash · Arch-Tempered Rey Dau · 17:59.63 · Zero faints** · [Tested combat code](https://github.com/DotcYuanJia/MHWIAutoBot/commit/754ea9ef9fa38f9bae2d4782a3d888712e3252b2)
+| Arch-Tempered Rey Dau | Quest ID | Solo clear |
+| --- | --- | ---: |
+| 10★ Ruler of the Desert Kingdom | `650002` | **24:31.79** |
+| 8★ A Silent Flash | `600100` | [17:59.63](https://github.com/DotcYuanJia/MHWIAutoBot/commit/754ea9ef9fa38f9bae2d4782a3d888712e3252b2) |
 
-The hunter anticipates where Rey Dau will land after an aerial railgun shot, uses Focus Slash: Perforate on exposed weak points and wounds, and aims the last hit of True Charged Slash at a sleeping target. Combat decisions now run in separate Lua stages. Later changes to sweep follow-ups, defensive timing and terrain routing have been tested in replay only.
+The hunter starts charging before a predicted opening and can switch to a tackle, guard, offset or roll if Rey Dau changes course. Focus Slash: Perforate targets the exposed horns. After a knockdown, the hunter checks for a follow-up before getting up. The Seikret handles travel, escapes, healing and sharpening.
 
 <p align="center">
   <img src="docs/media/rey-roar-tackle.gif" width="49%" alt="Tackle through a roar" />
@@ -28,22 +31,22 @@ python bot.py install
 
 If the game is running, select **ScriptRunner → Reset scripts** in REFramework and close the panel. At offline camp, equip a Great Sword, use default Xbox bindings and set Focus Mode to hold.
 
-Open `Start Hunt.cmd`, enter a quest ID or press Enter for `600100`, then switch to the game. **F8 stops input.** The quest timer can keep running and hunts consume items.
+Open [Start Hunt.cmd](Start%20Hunt.cmd) and enter `650002` for 10★ or press Enter for 8★ (`600100`). Switch back to the game. **F8 stops input.** The quest timer can keep running and hunts consume items. Manage meals and buffs separately.
 
-For keyboard and mouse, skip ViGEmBus and the first command. Start with `python bot.py run --quest 600100 --input keyboard`.
-
-The default quest is `600100`. Other quests do not have the same level of combat tuning.
+For keyboard and mouse, skip ViGEmBus and the first command. Run `python bot.py run --quest 650002 --input keyboard`.
 
 <details>
-<summary>Other commands and offline tests</summary>
+<summary>Quest search, reports, recording and offline tests</summary>
 
-To specify the game directory, set `MH_WILDS_GAME_DIR`. Switch back to the game during `check`.
+Search by quest or monster name in English, Simplified Chinese or Japanese. Only the two events above have this level of combat tuning. Set `MH_WILDS_GAME_DIR` to override game discovery. Switch back to the game during `check`.
 
 ```powershell
-python bot.py list --quest 600100
-python bot.py check --quest 600100
-python bot.py --help
+python bot.py list --quest "Rey Dau"
+python bot.py check --quest 650002
+python bot.py run --quest 650002
 ```
+
+Hunts save English summaries and traces under `runs/`. For detailed Chinese diagnostics, run `python analyze_hunt.py --lang zh-CN runs/<trace>.jsonl` with your trace path. [Game recording](capture/README.md) is optional.
 
 ```powershell
 python -m pip install numpy lupa

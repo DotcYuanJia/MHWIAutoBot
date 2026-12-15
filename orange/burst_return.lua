@@ -1,3 +1,5 @@
+local ItemBusy=require("orange.policy.items").busy
+local ReyTarget=require("orange.rey_target")
 -- Reclose on the takeoff, outside both the short ray and its ground child.
 -- No inferred permission to counter from distance to the monster alone.
 local B={}
@@ -97,11 +99,11 @@ end
 function B.step(c,o,t,h,m)
     local r=o.rail_escape
     if not r or not r.lead or not c.config or c.config.input_backend~="gamepad"
-        or o.quest_id~=450 or o.weapon_type~=0 or o.target_profile~="rey_dau" or o.target_id~=23
+        or not ReyTarget.assigned(o) or o.weapon_type~=0 or o.target_profile~="rey_dau" or o.target_id~=23
         or o.target_legendary~=2 or not o.target_found or not o.target_object_address or not o.in_combat
         or (o.target_hp or 0)<=0 or (o.health_ratio or 0)<.40 or (o.stamina_ratio or 0)<.22
         or not o.bearing_deg or o.mounted~=false
-        or o.prone or o.damage_action or o.loading or o.ending or o.result or o.wakeup or o.item_pending
+        or o.prone or o.damage_action or o.loading or o.ending or o.result or o.wakeup or ItemBusy(o)
         or o.storm or o.ground_events or o.ground_escape or o.rey_spark_frame or o.beam_risk
         or o.body_attack_read_error or o.ground_sensor_error or o.gs_sensor_error or o.guard_sensor_error
         or o.hit_forecast or (o.body_attack_shapes or 0)>0 or o.slinger_aim_active or o.guard_active

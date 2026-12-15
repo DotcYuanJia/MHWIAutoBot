@@ -72,17 +72,12 @@ o.target_airborne=false
 step(10.7)
 assert(not step(11.45))
 assert(r.last.grounded_at and not step(11.65))
-local index=7
-source.cursor=function()return index,15,true end
+source.cursor=function()error("must not cycle the item bar")end
 flash=Flash.new(rey,source)
 o.in_combat,o.mounted,o.mount_navigating,o.distance=false,true,true,185
 o.target_airborne,o.slinger_aim_active=false,false
 ammo.type,ammo.loaded=0,0
-assert(step(14).action=="next_item")
-index=15
-assert(step(14.25).action=="release")
-assert(not step(14.3))
-assert(step(14.4).action=="use_selected")
+assert(not step(14) and not step(14.25) and not step(14.4),"no mounted flash loading")
 assert(not step(15))
 o.mount_navigating=false
 flash=Flash.new(rey,source)

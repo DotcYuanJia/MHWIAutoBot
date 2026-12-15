@@ -1,3 +1,5 @@
+local ItemBusy=require("orange.policy.items").busy
+local ReyTarget=require("orange.rey_target")
 -- Compare the first usable strike rather than comparing running speeds.
 -- All distances are horizontal. A score is in equivalent seconds. It is
 -- an estimate conditional on the observed opening, never a contact claim.
@@ -24,9 +26,18 @@ local function arrival(gap,edge_t,edge_d,run_t,run_d)
     return run_t+(gap-run_d)/Fit.dash[1]
 end
 
-function M.score(d,speed,stamina,seconds,heading)
+local function sheathe(gap,rate,rolling)
+    local edge=rolling and 40 or 51
+    local dist=rolling and Fit.roll_edge[1] or Fit.stow_edge[1]
+    local duration=rolling and Fit.roll_exit_t[1] or Fit.stow_t[1]
+    local travel=rolling and Fit.roll_exit_d[1] or Fit.stow_d[1]
+    return arrival(gap,edge/rate,dist,duration*(60/rate),travel)
+end
+
+function M.score(d,speed,stamina,seconds,heading,rate)
     if not d or d<=0 or not stamina or not seconds then return end
-    local p={distance=d,closing=speed,window=seconds,yaw=heading}
+    rate=rate or 60
+    local p={distance=d,closing=speed,window=seconds,yaw=heading,sheathe_rate=rate}
     local walk=Fit.walk[1]
     local draw,cut=Fit.draw_touch[1],Fit.cut_touch[1]
     local reach,edge=Fit.cut_reach[3]-.24,Fit.draw_reach[3]-.35
@@ -46,13 +57,13 @@ function M.score(d,speed,stamina,seconds,heading)
         p[label]={eta=contact,score=score}
     end
     method("walk",function(x)return max(0,x-reach)/walk end,cut,Cost.cut.damage,.56,.03)
-    method("run",function(x)return arrival(x-edge,51/60,Fit.stow_edge[1],Fit.stow_t[1],Fit.stow_d[1]) end,
+    method("run",function(x)return sheathe(x-edge,rate,false) end,
         draw,Cost.draw.damage,.58,.04)
     method("roll",function(x)return Fit.roll_t[1]+max(0,x-Fit.roll_d[1]-reach)/walk end,
         cut,Cost.cut.damage,.48,roll_penalty)
     local start=Fit.to_stow_t[1]
     method("roll_stow",function(x)
-        return start+arrival(x-Fit.to_stow_d[1]-edge,40/60,Fit.roll_edge[1],Fit.roll_exit_t[1],Fit.roll_exit_d[1])
+        return start+sheathe(x-Fit.to_stow_d[1]-edge,rate,true)
     end,draw,Cost.draw.damage,.58,roll_penalty+.055)
     local baseline=p.walk.score<=p.run.score and "walk" or "run"
     p.choice=baseline
@@ -65,12 +76,12 @@ function M.score(d,speed,stamina,seconds,heading)
     return p
 end
 local function active(c,o,t)
-    return c.config and c.config.input_backend=="gamepad" and o.quest_id==450 and o.target_id==23
+    return c.config and c.config.input_backend=="gamepad" and ReyTarget.assigned(o) and o.target_id==23
         and o.target_legendary==2 and o.target_profile=="rey_dau" and o.weapon_type==0
         and o.target_found and o.target_unique_index and o.target_object_address and o.in_combat and o.mounted==false
         and o.target_hp and o.target_hp>0 and o.distance and o.distance<33 and (o.health_ratio or 0)>.44
         and o.bearing_deg and o.facing_bearing_deg and not (o.loading or o.ending or o.result
-            or o.damage_action or o.wakeup or o.prone or o.guard_active or o.guard_sensor_error or o.item_pending
+            or o.damage_action or o.wakeup or o.prone or o.guard_active or o.guard_sensor_error or ItemBusy(o)
             or o.gs_sensor_error or o.slinger_aim_active or c.guard_until and c.guard_until>t
             or c.offset_cast or c.charge_until or c.tackle_setup or c.block_carry or c.rescue)
 end
@@ -129,9 +140,9 @@ local function in_flight(model,o,s)
     local time=model.window
     local future=s.distance-clamp(s.speed*min(1.1,time),-4.4,2.5)
     local gap=max(0,future-3.25)
-    local stow=arrival(gap,51/60,Fit.stow_edge[1],Fit.stow_t[1],Fit.stow_d[1])
-    local roll=Fit.to_stow_t[1]+arrival(gap-Fit.to_stow_d[1],
-        40/60,Fit.roll_edge[1],Fit.roll_exit_t[1],Fit.roll_exit_d[1])
+    local rate=model.sheathe_rate
+    local stow=sheathe(gap,rate,false)
+    local roll=Fit.to_stow_t[1]+sheathe(gap-Fit.to_stow_d[1],rate,true)
     local turn=abs(s.yaw)*.003
     model.goal,model.ground="flight",ground_clock(o)
     model.run.position,model.roll_stow.position=stow,roll
@@ -140,7 +151,7 @@ local function in_flight(model,o,s)
         z.eta=max(z.eta,model.ground,z.position+Fit.draw_touch[1])
     end
     local gain=stow-roll-turn-.10
-    local valid=time>=Fit.to_stow_t[3]+40/60+.20 and s.distance>=6.6 and gain>.12
+    local valid=time>=Fit.to_stow_t[3]+40/rate+.20 and s.distance>=6.6 and gain>.12
         and o.stamina_ratio>=.58 and abs(s.yaw)<=36 and future>7.7
     model.choice=valid and "roll_stow" or "run"
     model.gain=valid and gain or 0
@@ -193,7 +204,7 @@ function M.choose(c,o,t,h,m,i,why)
         local bit=GS.measured(o,"dodge")
         if not (bit and (bit.pre or bit.open) or o.cancel_pre_dodge) then return i,why end
     end
-    local model=M.score(s.distance,s.speed,o.stamina_ratio,seconds,s.yaw)
+    local model=M.score(s.distance,s.speed,o.stamina_ratio,seconds,s.yaw,o.sheathe_rate)
     if not model then return i,why end
     if s.kind=="flight" then in_flight(model,o,s) end
     o.approach_cost=model
@@ -237,8 +248,7 @@ function M.follow(c,o,t,h,m)
         local left=budget(o,m)
         local f=o.hunter_action_frame
         local d=s.distance-clamp((42-f)*.066,0,1.6)
-        local roll_exit=max(0,42-f)/60+arrival(d-Fit.draw_reach[3]+.35,
-            40/60,Fit.roll_edge[1],Fit.roll_exit_t[1],Fit.roll_exit_d[1])+Fit.draw_touch[1]
+        local roll_exit=max(0,42-f)/60+sheathe(d-Fit.draw_reach[3]+.35,o.sheathe_rate or 60,true)+Fit.draw_touch[1]
         local keep=max(0,52-f)/60+max(0,d-Fit.cut_reach[3]+.24)/Fit.walk[1]+Fit.cut_touch[1]
         if left and roll_exit+.12<keep and left>=max(1.32,min(2.0,roll_exit-.25)) then
             q={uid=s.uid,owner=o.target_object_address,at=t,last=t,route="roll_stow",rolling=true,

@@ -1,3 +1,4 @@
+local Attention=require("orange.rey_target")
 -- A pre-activation hypothesis only. RCOL endpoints are attached to distinct
 -- joints. Never substitute one rigid monster box for a moving wing.
 local data=require("orange.rey_hit_model")
@@ -22,7 +23,7 @@ function P.rate(o)
 end
 
 function P.hint(o,now)
-    if not (o.target_profile=="rey_dau" and o.target_legendary==2 and o.quest_id==450
+    if not (o.target_profile=="rey_dau" and o.target_legendary==2 and Attention.assigned(o)
         and o.target_found and o.target_unique_index and not o.loading and not o.mounted
         and o.motion_id and o.motion_bank_id and o.action_frame and o.distance and o.distance<34) then return end
     local bank,id,f=o.motion_bank_id,o.motion_id,o.action_frame

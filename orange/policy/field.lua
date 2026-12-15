@@ -1,5 +1,6 @@
 -- Lingering electricity and its interactions with simultaneous physical threats.
 local Pressure=require("orange.pressure")
+local Stow=require("orange.stow")
 local Exchange=require("orange.exchange")
 local Duel=require("orange.duel")
 local Wing=require("orange.wing_intercept")
@@ -45,8 +46,28 @@ function M.step(self,obs,now,ctx)
             self.guard_until=self.ground_guard
             return self:emit(now,.11,"guard","hold against observed ground current",{duration=ground.lead+.39})
         end
-        if now>=self.next_evade and ground.lead<=.15 and ground.lead>=-.055
+        local lock=Stow.lock(obs,self.hunter_move)
+        local delay=lock or 0
+        local clear_step=lock and ground.clear and (ground.lower or 0)>.30
+            and (ground.margin or 0)>.35 and not spark and not obs.storm
+        -- A walking route is not a roll route. 41c2f8 had +0.80 m
+        -- while walking but a roll in that direction crossed a second
+        -- pulse. Stop the old input even during 345/346 movement lock.
+        if ground.source=="volume" and ground.clear and ground.onward and (ground.lower or 0)>.4
+            and ground.margin>.55 and ground.drift>.3 and not spark and not obs.storm
+            and not nearby_shape and not body_eta and obs.drawn and not obs.guard_active
+            and (obs.move_action_enabled or self.hunter_move=="cAttackToWalkLater"
+                or self.hunter_move=="cAttackToWalk") then
+            if obs.move_action_enabled==false then
+                return self:emit(now,.05,"release","brake instead of rolling through a second pulse")
+            end
+            return self:emit(now,.07,"strafe","walk between measured discharge points",
+                {direction=dir,duration=.12})
+        end
+        if not clear_step and now>=self.next_evade and ground.lead<=delay+.15
+            and ground.lead>=(delay>0 and delay or -.055)
             and input_ready(obs,self.hunter_move,"dodge") and (obs.stamina_ratio or 0)>.22 then
+            if lock then ground.stow_delay=lock end
             self.next_evade=now+.50
             if spark and self.spark then self.spark.rolled=true end
             return self:emit(now,.20,"dodge","evade observed ground current",{direction=dir})

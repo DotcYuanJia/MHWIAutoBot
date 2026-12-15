@@ -1,6 +1,8 @@
 -- Classify the warning once and read actual attack volumes before any response.
 local Rey=require("orange.rey")
 local Discharge=require("orange.discharge")
+local Clearance=require("orange.clearance")
+local Landing=require("orange.landing")
 local HitPolicy=require("orange.hit_policy")
 local Flow=require("orange.policy.flow")
 local Rules=require("orange.policy.rules")
@@ -15,6 +17,7 @@ local M={}
 
 function M.read(self,obs,now,ctx)
     local move,category=ctx.move,ctx.category
+    Landing.observe_pass(self,obs,now,move)
     local king, first, last = Rey.impact(obs,move)
     local spark = Rey.spark(self,obs,now,move)
     obs.rey_response=king
@@ -71,6 +74,16 @@ function M.read(self,obs,now,ctx)
     local nearby_shape, body_eta = self:body_threat(obs, now)
     local hit=HitPolicy.read(obs,now)
     local ground=Discharge.route(self,obs,now)
+    obs.remote_current=nil
+    local forecast=obs.hit_forecast
+    if self.config and self.config.input_backend=="gamepad" and not ground and (spark or obs.ground_events)
+        and not (nearby_shape or body_eta or forecast and (forecast.entry or forecast.eta or forecast.overlap))
+        and Clearance.points_outside(obs,now,spark and self.spark) then
+        obs.remote_current=spark and "outside_timer" or "outside_points"
+        -- Only suppress this tick's estimate. New points, real contacts
+        -- and the next wing still have their own independent clocks.
+        if spark then spark,obs.rey_spark_frame,obs.rey_spark_second=nil,nil,nil end
+    end
     ctx.category,ctx.body_eta,ctx.close_beam,ctx.fire_key=category,body_eta,close_beam,fire_key
     ctx.fireball,ctx.first,ctx.glide_contact,ctx.ground=fireball,first,glide_contact,ground
     ctx.hit,ctx.king,ctx.last,ctx.nearby_shape=hit,king,last,nearby_shape

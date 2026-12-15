@@ -11,7 +11,7 @@ import uuid
 
 from autobot import deployment
 from autobot.trace import TraceWriter
-from autobot.quests import DEFAULT_QUEST, matching, show_quests, select_quest, pick_quest
+from autobot.quests import DEFAULT_QUEST, REY_EVENTS, matching, show_quests, select_quest, pick_quest
 
 ROOT = Path(__file__).resolve().parent
 
@@ -138,8 +138,8 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None, tria
     trial=None
     if trial_seconds is not None:
         from short_trial import Trial
-        if operation!="hunt" or str((quest or {}).get("asset_id"))!="600100" or not 1<=trial_seconds<=600:
-            raise SystemExit("Short trials require quest 600100 and a contact limit between 1 and 600 seconds.")
+        if operation!="hunt" or str((quest or {}).get("asset_id")) not in REY_EVENTS or not 1<=trial_seconds<=600:
+            raise SystemExit("Short trials require quest 600100 or 650002 and a contact limit between 1 and 600 seconds.")
         trial=Trial(trial_seconds)
     status_path = data / "status.json"
     initial = read(status_path)
@@ -178,7 +178,7 @@ def run(game, data, operation="hunt", quest=None, resume=False, parts=None, tria
     cmd = {"boot": initial["boot"], "session": session, "operation": operation, "resume": resume}
     readonly=operation in ("check","shadow")
     cmd["config"]={"input_backend":"readonly" if readonly else backend}
-    if operation=="hunt" and backend=="gamepad" and str((quest or {}).get("asset_id"))=="600100":
+    if operation=="hunt" and backend=="gamepad" and str((quest or {}).get("asset_id")) in REY_EVENTS:
         cmd["config"]["lean"]=not full_trace
     if parts is not None:
         cmd["config"]["parts"]=parts
@@ -310,9 +310,9 @@ def main():
     parser.add_argument("command", choices=["install", "list", "pick", "check", "run", "drill", "shadow", "restock", "status", "stop"])
     parser.add_argument("--full-trace", action="store_true", help="Record full collision paths and direction scores for replay.")
     parser.add_argument("--parts", choices=["live","shadow"], help="Compare hit-zone choices in shadow mode or apply them in live mode. The shadow command never sends input.")
-    parser.add_argument("--quest", help="Quest ID or exact Chinese title. Use a keyword with list.")
+    parser.add_argument("--quest", help="Quest ID or exact title in English, Chinese or Japanese. Use a keyword with list.")
     parser.add_argument("--resume", action="store_true", help="Resume only the specified quest if it is already in progress.")
-    parser.add_argument("--trial-seconds", type=int, help="Stop a 600100 trial after this many seconds in contact or a major mistake. The quest keeps running.")
+    parser.add_argument("--trial-seconds", type=int, help="Stop a 600100 or 650002 trial after this many seconds in contact or a major mistake. The quest keeps running.")
     parser.add_argument("--game", type=Path, default=DEFAULT_GAME)
     args = parser.parse_args()
     if args.trial_seconds is not None and args.command!="run":

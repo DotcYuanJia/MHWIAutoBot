@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- Rey Dau only. Inputs use the live action, bank and clip together.
 -- Distances are from the root unless the field explicitly names a joint.
 local Rey={}
@@ -142,7 +143,7 @@ end
 function Rey.burst_response(o,m,h,delay)
     local e=o.rail_escape
     if not e or o.mounted or o.damage_action or o.prone
-        or not active(o) or o.quest_id~=450 or o.target_legendary~=2 or o.weapon_type~=0
+        or not active(o) or not ReyTarget.assigned(o) or o.target_legendary~=2 or o.weapon_type~=0
         or o.motion_bank_id~=2 or not o.target_found then return end
     -- eeec02 L~3800: releasing a prior storm guard during 2/363 or
     -- 364 stranded the hunter in GuardEnd for the fresh ground burst.
@@ -151,6 +152,18 @@ function Rey.burst_response(o,m,h,delay)
         and e.lead>0 and e.lead<=61 and (o.stamina_ratio or 0)>.35
         and (not e.ground_gap or e.ground_gap<8.2) then
         return "hold",e.lead/60+.50
+    end
+    -- The recovery out of 217 can open RT just as the short shot
+    -- changes to its takeoff clip, before its floor marker is available.
+    local guard=o.gs_tracks and o.gs_tracks.guard
+    if h=="cTackle" and o.drawn and o.hunter_motion_bank_id==20 and o.hunter_motion_id==217
+        and (o.hunter_action_frame or 0)>=58 and o.quest_asset_id=="650002"
+        and (m=="cRailgunShortRange" and (o.motion_id==363 or o.motion_id==364)
+          or m=="cToRailgunShortRangeTakeOff" and (o.motion_id==365 or o.motion_id==366))
+        and guard and guard.source=="bits" and guard.index==8 and guard.open and delay and delay<=.1
+        and e.source=="geometry" and (e.range or 99)<7.5 and e.lead and e.lead>=2 and e.lead<=14
+        and math.abs(o.facing_bearing_deg or 180)<57 and (o.stamina_ratio or 0)>.36 then
+        return "hold",e.lead/60+.51
     end
     if not e.ground_gap or e.ground_gap>8.2 then return end
     -- Local Hit.GUARD_TYPE=ALL_RANGE on this specific burst and beam.

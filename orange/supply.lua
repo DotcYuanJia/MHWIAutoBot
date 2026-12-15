@@ -1,17 +1,14 @@
+local ReyTarget=require("orange.rey_target")
 -- Use the game's own pouch and ammo restock operations in an offline camp.
 -- The open Transfer Items window also supports its regular Tab/confirm flow.
 local Supply = {}
 local entries = {
     {name="potion", symbol="ITEM_0000", limit=10},
-    {name="mega_demondrug", symbol="ITEM_0196", limit=5},
-    {name="demondrug", symbol="ITEM_0194", limit=5},
     {name="mega_potion", symbol="ITEM_0001", limit=10},
     {name="max_potion", symbol="ITEM_0003", limit=2},
     {name="ancient_potion", symbol="ITEM_0004", limit=1},
     {name="dust_of_life", symbol="ITEM_0204", limit=2},
     {name="lifepowder", symbol="ITEM_0010", limit=3},
-    {name="might_seed", symbol="ITEM_0152", limit=10},
-    {name="demon_powder", symbol="ITEM_0202", limit=3},
     {name="mega_barrel_bomb", symbol="ITEM_0223", limit=2},
     {name="large_barrel_bomb", symbol="ITEM_0013", limit=2},
     {name="flash_pod", symbol="ITEM_0014", limit=3},
@@ -20,7 +17,7 @@ local get_count, pouch, box, default_box, default_pouch
 local fill_items, fill_ammo, max_count
 local fill_one, fill_max, capacity, nullable_count
 local nullable_name = "System.Nullable`1<System.Int16>"
-local missing_names = {"max_potion", "might_seed", "demon_powder"}
+local missing_names = {"max_potion"}
 local optional_barrels = {"mega_barrel_bomb","large_barrel_bomb"}
 -- The last use removes the stack. d01940 had 9,978 mega potions in
 -- the box and zero in the pouch after bulk restock. Recreate only
@@ -344,7 +341,7 @@ local function step(session, asset)
         local tracked, scope = catalog()
         job = {session=session, phase="menu", start=now, tracked=tracked, report={before=snapshot(tracked),
             scope=scope, verification="matched box/pouch changes against each registered stack deficit"}}
-        job.optional = asset=="600100" and king_supplies or optional_barrels
+        job.optional = ReyTarget.event(asset) and king_supplies or optional_barrels
         local hooked, reason = pcall(watch_menu)
         if not hooked then job.report.menu_probe_error = tostring(reason) end
     end

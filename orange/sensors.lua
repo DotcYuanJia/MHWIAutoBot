@@ -179,22 +179,6 @@ local function hunter_data(obs,lean)
     if obs.health and obs.max_health and obs.max_health > 0 then
         obs.health_ratio = obs.health / obs.max_health
     end
-    -- Paired variants can replace each other. An unread variant cannot
-    -- establish that its shared buff group is inactive.
-    local function shared(a, b)
-        a, b = number(a), number(b)
-        if a and b then return math.max(0, a, b) end
-        if a and a > 0 then return a end
-        if b and b > 0 then return b end
-    end
-    local buff = field(status, "_ItemBuff")
-    local powder = number(field(buff, "_KijinPowder_Timer"))
-    obs.buffs = {
-        drug = shared(field(field(buff, "_KijinDrink"), "_Timer"),
-                      field(field(buff, "_KijinDrink_G"), "_Timer")),
-        seed = shared(field(buff, "_Kairiki_Timer"), field(buff, "_Kairiki_G_Timer")),
-        powder = powder and math.max(0, powder),
-    }
     return hunter
 end
 
@@ -518,6 +502,14 @@ local function monster_data(obs, now, hunter, goal, director, lean)
             if facing and (anatomy=="rathalos" or anatomy=="rey_dau") then
                 facing.airborne,facing.flight_source=read_flight(browser,enemy)
             end
+            -- Real joints seen in this hunter's Tail2/Tail5 damage records.
+            -- Keep them out of the default wound/head selector. The
+            -- initiative planner alone can nominate a rear attack line.
+            if facing and transform and anatomy=="rey_dau" and obs.quest_asset_id=="650002"
+                and obs.distance<18 and obs.mounted==false then
+                facing.tail2=joint_position(transform,"Tail2")
+                facing.tail5=joint_position(transform,"Tail5")
+            end
             if obs.distance < 25 then
                 local read, best, points = pcall(aim_point, browser, p, t, transform, facing and facing.head, aim, now, anatomy,
                                          obs.hunter_action_name,em,enemy,call(info,"get_Object"))
@@ -529,6 +521,9 @@ local function monster_data(obs, now, hunter, goal, director, lean)
             aim_at = now + 0.12
         end
         if facing then
+            if now-facing.at<=.18 and (facing.tail2 or facing.tail5) then
+                obs.tail_joints={base=facing.tail2,tip=facing.tail5,age=now-facing.at}
+            end
             -- A sleeping wyvern can present its tail as the nearest part.
             -- Keep an independent, age-limited Head joint for wake-up spacing.
             if facing.head and now-facing.at <= .18 and geometry(t,facing.head) < 30 then
@@ -631,7 +626,7 @@ local function monster_data(obs, now, hunter, goal, director, lean)
     end
 end
 
-function Sensors.sample(combat_readings, goal, lean)
+function Sensors.sample(combat_readings, goal, lean, prior)
     -- Q.resolve returns a fresh goal per controller session, including two
     -- successive runs of the same mission. Do not inherit the former UID.
     if goal ~= bound_goal then clear_target(); bound_goal=goal end
@@ -648,6 +643,7 @@ function Sensors.sample(combat_readings, goal, lean)
         accepted_quest_id = number(call(mission, "get_AcceptedQuestID")),
     }
     obs.selected_mission_id = goal and goal.mission_id or nil
+    obs.quest_asset_id = goal and goal.asset_id or nil
     local same_assignment = goal and (obs.quest_id == goal.mission_id or obs.quest_id == nil or obs.quest_id < 0)
     if obs.loading then
         clear_target(same_assignment)
@@ -664,6 +660,8 @@ function Sensors.sample(combat_readings, goal, lean)
     end
     if combat_readings ~= false and goal and type(goal.mission_id)=="number" and obs.playing == true and obs.quest_id == goal.mission_id then
         local now = os.clock()
+        -- Threat geometry runs before this tick's combat observation.
+        if prior and prior.sheathe_rate and obs.weapon_type==0 then obs.sheathe_rate=prior.sheathe_rate end
         monster_data(obs, now, hunter, goal, call(mission,"get_QuestDirector"),lean)
         if now >= inventory_at then
             inventory, inventory_at = items.available(), now + 0.5

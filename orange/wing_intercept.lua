@@ -1,3 +1,4 @@
+local ItemBusy=require("orange.policy.items").busy
 -- Great Sword offset selection for the assigned arch-tempered Rey Dau.
 -- Public inputs are ordinary LS, LT + RS, RT and Y+B. Times are seconds
 -- from the current observation. The model never certifies a safe volume.
@@ -24,7 +25,7 @@ local lift={cBladeGlideFromGroundToGround="cToBladeGlideFromGroundToGroundAttack
     cBladeGlideFromGround="cToBladeGlideFromGroundAttack"}
 local direct={cBladeGlideFromGlide=true,cBladeGlideFromGlideToGround=true}
 local function actor(c,o)
-    return c.config and c.config.input_backend=="gamepad" and o.quest_id==450 and o.target_id==23
+    return c.config and c.config.input_backend=="gamepad" and Attention.assigned(o) and o.target_id==23
         and o.target_legendary==2 and o.target_profile=="rey_dau" and o.weapon_type==0
         and o.target_unique_index and o.target_object_address and o.target_found and o.mounted==false
         and o.in_combat and o.target_hp and o.target_hp>0 and o.rey_tempo and o.rey_tempo.serial
@@ -32,7 +33,7 @@ local function actor(c,o)
         and not (o.ending or o.loading or o.wakeup or o.result or o.sleep_active or o.prone or o.damage_action)
 end
 function W.selected(c,o,m)
-    return c.config and c.config.input_backend=="gamepad" and o.quest_id==450
+    return c.config and c.config.input_backend=="gamepad" and Attention.assigned(o)
         and o.target_profile=="rey_dau" and (ground[m]~=nil or lift[m]~=nil or direct[m] or m=="cBladeGlideToGround")
 end
 function W.owns(c,o,m)
@@ -376,7 +377,7 @@ function W.ready(c,o,t,m,h)
     local kind,late=prepare_pass(o,t,m)
     if not kind or not actor(c,o)
         or o.distance<7.5 or o.distance>29 or not o.move_action_enabled or not h
-        or o.guard_active or o.slinger_aim_active or o.item_pending or c.offset_cast or c.charge_until
+        or o.guard_active or o.slinger_aim_active or ItemBusy(o) or c.offset_cast or c.charge_until
         or c.block_carry or c.tackle_setup or c.rescue or t<(c.guard_until or 0)
         or o.ground_events or o.storm or o.ground_escape or o.beam_risk or o.rail_escape or o.rey_spark_frame
         or o.body_attack_read_error or o.ground_sensor_error or o.gs_sensor_error or pending(o)
@@ -440,8 +441,9 @@ function W.route(c,o,t,m,h,delay)
         or c.block_carry or (c.move_started and c.offset_tried_at==c.move_started)
         or (o.health_ratio or 0)<.51 or (o.stamina_ratio or 0)<.31 or o.drawn~=false and not o.gs_flags
         or o.guard_active and not tech or o.gs_sensor_error or o.body_attack_read_error or o.ground_sensor_error
+        or o.rail_sensor_error
         or o.ground_escape or o.rail_escape or o.storm or o.rey_spark_frame or o.beam_risk
-        or o.item_pending or o.slinger_aim_active or (o.body_attack_shapes or 0)>0
+        or ItemBusy(o) or o.slinger_aim_active or (o.body_attack_shapes or 0)>0
         or o.hit_forecast and (o.hit_forecast.eta or o.hit_forecast.entry)
         or pending(o) or not tech and (c.guard_until or 0)>t then return end
     local q=W.read(o,m)
@@ -500,6 +502,20 @@ function W.route(c,o,t,m,h,delay)
     local early=spare>(linked and 1.94 or q.mode=="jump" and 1.84 or aerial and 1.69 or 1.78)
     local settle=not linked and o.motion_bank_id==50 and o.action_frame<16 and spare>1.58 and steps[h]
         and q.mode~="glide" and (abs(q.yaw)>10 or q.range>5.1)
+    -- Already on the near wing's line: spend the lead on the blade.
+    -- Far, crossed, airborne and post-guard entries keep their own clocks.
+    local lead=q.mode=="glide" and .47 or q.mode=="return" and .537 or aerial and .57 or .585
+    -- Rolling toward the first sweep reduces the available charge.
+    -- Advance release within the live 474 floor instead of finishing
+    -- the arc at the moment the leading edge touches the hunter.
+    if q.mode=="sweep" and buffer and Plan.roll(h,o.hunter_motion_id) and q.range<7.5
+        and o.quest_asset_id=="650002" and q.rate>=65 then
+        lead=math.min(.655,math.max(lead,q.left-math.max(Offset.charge_floor(o,buffer),buffer+.64)))
+    end
+    local direct=not aerial and not tech and buffer and not offaxis and not o.ground_events
+        and q.range<=8 and abs(q.yaw)<=26 and abs(q.rel)<=30 and abs(q.dy)<2
+        and Attention.player(o)==true and Offset.charge_window(q.left,buffer,lead,o)
+    if direct then early,settle=false,false end
     if early or offaxis or settle then
         local step,note=align(c,o,t,h,q,a,offaxis and "off_axis" or "lead_time")
         if note then return step,note end
@@ -511,10 +527,21 @@ function W.route(c,o,t,m,h,delay)
     if not buffer or offaxis then q.block=offaxis and "facing" or "cancel";return end
     -- A normal 474 can release once frame 30 has passed. Commit at
     -- 476 f25..40 with room for the transition and input delivery.
-    local lead=q.mode=="glide" and .47 or q.mode=="return" and .537 or aerial and .57 or .585
-    local hold=q.left-lead
+    local hold=direct or q.left-lead
     local minimum=kind=="direct" and .61 or .64
-    if hold-buffer<minimum or hold-buffer>1.49 or hold>1.60 then q.block="timing";return end
+    if q.mode=="sweep" and o.quest_asset_id=="650002" and Plan.roll(h,o.hunter_motion_id)
+        and q.range<=8 and q.rate and q.phase and not tech then
+        -- The near edge can arrive at f60 while the wing centre is
+        -- still approaching. Don't spend an available guard on a 474
+        -- which cannot reach the active rising slash by that edge.
+        local first=q.left-math.max(0,q.phase-60)/q.rate
+        local latest=first-.34
+        local floor=math.max(Offset.charge_floor(o,buffer),buffer+minimum)
+        if latest<floor then q.block,q.first="early_sweep",first;return end
+        hold=math.min(hold,latest)
+    end
+    if not tech and hold<Offset.charge_floor(o,buffer) then q.block="charge_level";return end
+    if not direct and (hold-buffer<minimum or hold-buffer>1.49 or hold>1.60) then q.block="timing";return end
     if q.mode=="return" and (o.rey_chain and o.rey_chain.kind=="burst"
         or o.ground_events and not can_step(o,t,q,q.yaw,1.7))
         then q.block="first_discharge";return end
@@ -529,6 +556,7 @@ function W.route(c,o,t,m,h,delay)
     Offset.begin(c,o,t,m,hold,q.set,q.left*60)
     c.offset_probe.wing=q.mode
     q.choice,q.hold,q.buffer,q.route="offset",hold,buffer,kind
+    if direct then q.on_line=true end
     local tracking=clamp(q.yaw*.8,-32,32)
     o.duel={choice="wing_offset",set=q.set,hold=hold,part=q.mode,side=q.side}
     return c:emit(t,.082,"offset","intercept the measured wing with rising slash",
@@ -543,7 +571,7 @@ function W.return_line(c,o,t,h,m)
     if not actor(c,o) or o.distance<24 or o.distance>41.5 or not o.drawn
         or not o.move_action_enabled or not steps[h] or not o.gs_flags or o.gs_flags.guard_locked
         or o.gs_sensor_error or o.guard_active or o.body_attack_read_error or o.ground_sensor_error
-        or o.item_pending or o.ground_events or o.storm or o.ground_escape or o.beam_risk or o.rail_escape
+        or ItemBusy(o) or o.ground_events or o.storm or o.ground_escape or o.beam_risk or o.rail_escape
         or c.charge_until or c.block_carry or c.offset_cast or c.tackle_setup or (c.guard_until or 0)>t
         or (o.body_attack_shapes or 0)>0 or (o.stamina_ratio or 0)<.22
         or not o.action_frame or (o.head_age or 1)>.18 or o.targeting_player~=true
@@ -600,6 +628,7 @@ end
 -- If the tree ran ahead of its original clock, do not hang on to Y+B
 -- with a live incoming wing. No re-grip or extra Y+B press is allowed.
 function W.tighten(c,o,t,h,m,cast)
+    if o.charge_type==5 and o.charge_level==0 then return end
     if not cast.wing or cast.set~=2 or not actor(c,o) or cast.move~=m or not ground[m]
         or o.motion_bank_id~=2 or o.motion_id~=ground[m][2] or not o.action_frame
         or h~="cParryCharge" or o.hunter_motion_bank_id~=20 or o.hunter_motion_id~=474

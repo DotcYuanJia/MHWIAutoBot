@@ -10,6 +10,7 @@ import threading
 import time
 
 from orange_input import GameWindow, valid_ride_input
+from autobot.quests import rey_mission
 from input_timer import InputTimer
 from xbox_target import Button as B, NEUTRAL, Report, XboxTarget
 
@@ -133,6 +134,73 @@ def residual(sequence, elapsed):
     return tuple(Pulse(step.until-elapsed,step.report) for step in sequence if step.until>elapsed)
 
 
+_HEALS=frozenset(("potion","mega_potion","max_potion","ancient_potion","dust_of_life","lifepowder"))
+_BARRELS=frozenset(("mega_barrel_bomb","large_barrel_bomb"))
+
+
+def _radial_plan(i,o,phase):
+    """Only a freshly matched palette may direct the right stick."""
+    proof=o.get("radial")
+    item=i.get("item")
+    if (i["action"]!="radial_use" or phase not in ("hunt","travel") or not isinstance(proof,dict)
+            or o.get("radial_status")!="use"
+            or not o.get("playing") or not o.get("target_found") or o.get("target_unique_index") is None
+            or proof.get("uid")!=o["target_unique_index"] or proof.get("name")!=item
+            or o.get("drawn") is not False or type(o.get("mounted")) is not bool
+            or any(o.get(k) for k in ("loading","ending","result","damage_action","prone","focus_active",
+                                      "guard_active","slinger_aim_active","beam_risk","ground_escape","storm"))
+            or any(i.get(k)!=proof.get(k) for k in ("at","page","slot","size","confirm","arrow","auto"))
+            or type(i.get("at")) not in (int,float) or not math.isfinite(i["at"])
+            or any(type(i.get(k)) is not int for k in ("page","slot","size"))
+            or not 0<=i["page"]<8 or not 2<=i["size"]<=12 or not 0<=i["slot"]<i["size"]
+            or i.get("confirm") not in ("release","click")
+            or type(proof.get("current")) is not int or not 0<=proof["current"]<8):
+        return None
+    if item in _HEALS:
+        if not 0<number(o.get("health_ratio"))<=.68 or (o.get("inventory") or {}).get(item,0)<1:
+            return None
+    elif item in _BARRELS:
+        if (phase!="hunt" or o["mounted"] or i.get("moving") or not o.get("barrel_can_place")
+                or (o.get("wakeup") or {}).get("stage")!="verify"):
+            return None
+    elif item!="whetstone" or not o["mounted"] or not o.get("mount_navigating") or o.get("sharpness_full"):
+        return None
+    if i.get("auto"):
+        if (item not in _HEALS or proof.get("kind")!=2 or proof.get("value")!=105
+                or i.get("sprint") and not o["mounted"]):return None
+    elif proof.get("kind")!=0 or type(proof.get("value")) is not int or proof["value"]<1:
+        return None
+    x,y=_left(i) if i.get("moving") else (0,0)
+    buttons=int(B.LB | (B.RB if i.get("moving") and i.get("sprint") else 0))
+    if i.get("arrow") or proof.get("current")!=i["page"]:return None
+    rx,ry=vector(360*i["slot"]/i["size"])
+    click=i["confirm"]=="click"
+    edge=.298 if click else .250
+    parts=[(0,edge+.070,Report(buttons,lx=x,ly=y)),(.145,edge,Report(rx=rx,ry=ry))]
+    if click:parts.append((.210,.278,Report(int(B.RS))))
+    return _timeline(parts)
+
+
+def _continue_radial(pending,move):
+    """Keep the original stick/confirm/release edges during a steering update."""
+    if not pending or not move:return move
+    segments=[]
+    start=0.
+    end=pending[-1].until
+    for pulse in pending:
+        held=pulse.report
+        segments.append((start,pulse.until,Report(int(held.buttons & ~B.RB),rx=held.rx,ry=held.ry)))
+        start=pulse.until
+    start=0.
+    for pulse in move:
+        rep=pulse.report
+        if rep.buttons & ~int(B.RB):return move
+        segments.append((start,pulse.until,Report(rep.buttons,lx=rep.lx,ly=rep.ly)))
+        if pulse.until>end:segments.append((max(start,end),pulse.until,Report(rx=rep.rx,ry=rep.ry,lt=rep.lt)))
+        start=pulse.until
+    return _timeline(segments)
+
+
 def plan(intent, *, obs=None, phase="", held=NEUTRAL, profile=None, pending=()):
     """Pure, offline-replayable plan. None means reject and release."""
     p=profile or Profile()
@@ -153,6 +221,8 @@ def plan(intent, *, obs=None, phase="", held=NEUTRAL, profile=None, pending=()):
         add(Report(int(button)),start+end,start)
 
     try:
+        if name in ("radial_page","radial_use"):
+            return _radial_plan(i,o,phase)
         duration=_tap_duration(i,name)
         if name=="ride_weapon":
             tap(B.RB,duration)
@@ -161,7 +231,7 @@ def plan(intent, *, obs=None, phase="", held=NEUTRAL, profile=None, pending=()):
         elif name=="ride_brace":
             add(Report(rt=255),duration)
         elif name=="quest_skip":
-            if (phase!="loot" or o.get("quest_id")!=450 or o.get("success") is not True
+            if (phase!="loot" or not rey_mission(o) or o.get("success") is not True
                     or o.get("player_ready") is not True or o.get("playing") is not False
                     or o.get("result") or o.get("failed") or o.get("loading") or o.get("ending")):
                 return None
@@ -185,12 +255,28 @@ def plan(intent, *, obs=None, phase="", held=NEUTRAL, profile=None, pending=()):
                 if v.rt or int(v.buttons) & ~int(B.Y|B.B):return None
                 add(Report(v.buttons,lx=v.lx,ly=v.ly),sub.until,edge)
                 edge=sub.until
+            if "extend_offset" in i:
+                # Extend only the unbroken Y+B prefix. A release which has
+                # already passed must stay released, even on a delayed tick.
+                extra=number(i["extend_offset"])
+                chord=int(B.Y|B.B)
+                if (phase!="hunt" or not rey_mission(o) or o.get("quest_asset_id")!="650002"
+                        or o.get("hunter_motion_bank_id")!=20 or o.get("hunter_motion_id")!=474
+                        or (o.get("hunter_action_name") or "").split(".")[-1]!="cParryCharge"
+                        or not 0<extra<=.181 or held.buttons!=chord or held.rt or not pending):
+                    return None
+                until=0.
+                for sub in pending:
+                    if sub.report.buttons!=chord:break
+                    until=sub.until
+                if not 0<until<=.5:return None
+                add(Report(chord),until+extra,until)
         elif name=="release":
             pass
         elif name=="hook_pillar":
             q=o.get("rock_scan") or {}
             if (not isinstance(q,dict) or o.get("drawn") is not False or o.get("mounted") is not False
-                    or o.get("quest_id")!=450 or o.get("slinger_aim_active") is not True
+                    or not rey_mission(o) or o.get("slinger_aim_active") is not True
                     or q.get("status")!="loaded" or q.get("targeted") is not True or q.get("launched")
                     or q.get("uid_target")!=o.get("target_unique_index") or not q.get("uid")
                     or q.get("slinger") is not True):
@@ -234,6 +320,13 @@ def plan(intent, *, obs=None, phase="", held=NEUTRAL, profile=None, pending=()):
                 add(Report(rx=value),min(span,duration))
             if name!="dodge" and i.get("use_selected") is True:
                 tap(B.X,min(duration,.085))
+        elif name=="attack" and i.get("quick_rise"):
+            if (phase!="hunt" or not rey_mission(o) or not o.get("drawn") or o.get("mounted") is not False
+                    or o.get("weapon_type")!=0 or o.get("hunter_motion_bank_id")!=20
+                    or o.get("hunter_motion_id")!=217 or not (o.get("hunter_action_name") or "").endswith(".cTackle")
+                    or not 30<=number(o.get("hunter_action_frame",-1))<=75 or duration>.15):
+                return None
+            tap(B.Y|B.B,duration)
         elif name in ("charge","attack"):
             # Do not interrupt repeated sustain requests. A second attack,
             # including one that follows a held Y, needs a new edge.
@@ -292,7 +385,7 @@ def plan(intent, *, obs=None, phase="", held=NEUTRAL, profile=None, pending=()):
                 button=B.B if phase=="loot" else B[p.confirm]
             elif name=="back":button=B.B if p.confirm=="A" else B.A
             elif name=="sneak_attack" and i.get("rear_approach"):
-                if (phase!="hunt" or o.get("quest_id")!=450 or o.get("in_combat") is not False
+                if (phase!="hunt" or not rey_mission(o) or o.get("in_combat") is not False
                         or o.get("mounted") is not False or o.get("drawn") is not False):
                     return None
                 x,y=_left(i)
@@ -334,6 +427,7 @@ class GamepadExecutor:
         self.last_request=None
         self._read=False
         self._order_id=0
+        self._radial=False
         self._ack_index=-1
         self._receipts=deque(maxlen=32)
         if threaded:
@@ -349,6 +443,7 @@ class GamepadExecutor:
             self._read=False
 
     def _zero(self):
+        self._radial=False
         self._plan=()
         self._start=None
         self._send(NEUTRAL)
@@ -460,9 +555,20 @@ class GamepadExecutor:
     def apply(self, intent, *, obs=None, phase=""):
         with self._lock:
             self.poll()
-            if isinstance(intent,dict) and intent.get("action")=="blade_aim":
-                # A camera-only update may never interrupt defense or move
-                # an existing release deadline by the cost of planning.
+            name=intent.get("action") if isinstance(intent,dict) else None
+            if self._radial and name in ("approach","strafe","sprint") and self._start is not None:
+                origin=self.clock()
+                tail=tuple(p for p in residual(self._plan,origin-self._start) if p.report.buttons & B.LB)
+                urgent=any((obs or {}).get(k) for k in ("ground_escape","storm","beam_risk","rail_escape","damage_action"))
+                if tail and not urgent:
+                    normal=plan(intent,obs=obs,phase=phase,held=self.current,profile=self.profile)
+                    sent=self._submit(_continue_radial(tail,normal))
+                    if sent:self._start=origin
+                    return sent
+            self._radial=name in ("radial_use","radial_page")
+            if name=="blade_aim":
+                # Planning time must not move any release deadline. A measured
+                # offset correction can lengthen an existing hold explicitly.
                 origin=self.clock()
                 tail=residual(self._plan,origin-self._start) if self._start is not None else ()
                 order=plan(intent,obs=obs,phase=phase,held=self.current,profile=self.profile,pending=tail)

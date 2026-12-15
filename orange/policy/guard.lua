@@ -5,6 +5,7 @@ local Exchange=require("orange.exchange")
 local Response=require("orange.gs_response")
 local HitPolicy=require("orange.hit_policy")
 local Beam=require("orange.beam_geometry")
+local Clearance=require("orange.clearance")
 local Duel=require("orange.duel")
 local Sky=require("orange.sky_rail")
 local BurstReturn=require("orange.burst_return")
@@ -60,8 +61,11 @@ function M.projectile(self,obs,now,ctx)
         end
     end
     if timed_shot and not fireball and not close_beam and not nearby_shape then
-        local sector=Beam.route(obs,now,move,shot.release or timeline and timeline.release)
+        local sector=Beam.route(obs,now,move,shot.release or timeline and timeline.release,
+            shot.window and shot.window[2])
         if sector then direction=draw_directions[sector+1] end
+        local free=Clearance.ray(self,obs,now,ctx)
+        if free then return Clearance.advance(self,obs,now,free) end
         if not ground and not spark and not body_eta and Duel.free_lane(self,obs,now,move) then return end
         local advance,why=Exchange.rail(self,obs,now,move,nearby_shape or body_eta and body_eta<=.42,ground,spark)
         if why then return advance,why end

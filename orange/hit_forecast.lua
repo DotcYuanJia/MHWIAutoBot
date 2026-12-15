@@ -2,6 +2,7 @@
 -- The interval tests below apply to a linear endpoint model. They do not
 -- assert invulnerability, terrain clearance, hit ID eligibility or damage.
 local G=require("orange.hit_geometry")
+local Stow=require("orange.stow")
 local Motion=require("orange.hit_motion")
 local F={}
 local min,max,sqrt,abs=math.min,math.max,math.sqrt,math.abs
@@ -199,6 +200,19 @@ local function metric(d)
     if d and d<999 then return d end
 end
 local function steer(list,obs,f,result,a,b,lag,drift,prefix,now,age,speed,label,lean)
+    local lock=Stow.lock(obs)
+    if lock then
+        if label=="roll" then
+            local ready=age+lock
+            if ready>lag then
+                lag=min(ready,b)
+                prefix=evaluate(list,drift,a,lag)
+            end
+            speed=7.25
+        else
+            speed=Stow.walk_speed(obs,max(.01,b-lag),5.5)
+        end
+    end
     local p,t=obs.player_position,obs.target_position
     if not (p and t and obs.bearing_deg and t.x and t.z and b>lag) then return end
     local yaw=math.atan(t.z-p.z,t.x-p.x)
@@ -244,6 +258,34 @@ function F.route(q,label)
     j[label]=nil
     steer(j.list,j.obs,j.frame,q,j.a,j.b,j.lag,j.drift,j.prefix,j.now,q.age,speed,label,true)
     return q[label]
+end
+
+-- A near sweep can miss a stationary hunter but intersect a fallback
+-- side roll as invulnerability ends. Score only if A was actually
+-- selected. Never convert this short path comparison into a safe flag.
+function F.sweep_exit(q,original)
+    local j=job
+    if not j or not q or j.result~=q or not j.sweep or not original then return end
+    local o=j.obs
+    if o.ground_events or o.ground_escape or o.beam_risk or o.storm
+        or not o.player_position or not o.target_position or not o.bearing_deg then return end
+    local p,t=o.player_position,o.target_position
+    local cam=math.atan(t.z-p.z,t.x-p.x)-math.rad(o.bearing_deg)
+    local best,gap,old=original,-100,nil
+    local v=j.drift
+    local lag=q.age+.047
+    for k=0,7 do
+        local a=cam+k*math.pi/4
+        local path=turn(v[4],v[5],v[6],lag,7.6*math.cos(a),7.6*math.sin(a))
+        local tail=evaluate(j.list,path,max(j.a,q.age+.153),j.b,nil,true)
+        local margin=min(3,tail.lower)
+        if k==original then old=margin end
+        if margin>gap then best,gap=k,margin end
+    end
+    if old and old<.24 and gap>.36 and gap>old+.32 then
+        q.exit_comparison={from=original,to=best,old=old,margin=gap}
+        return best
+    end
 end
 
 function F.predict(f,o,now,hint,lean)
@@ -347,7 +389,16 @@ function F.predict(f,o,now,hint,lean)
         and not (motion and (motion.weak or direct_risk or (q.lower or 1000)<.56+motion.error))
     q.state=f.preview and (q.eta and "preview_risk" or "preview") or q.overlap and "overlap"
         or q.eta and "intercept" or safe and "separated" or "uncertain"
-    if not q.eta and not safe and not f.preview then return q end
+    if not q.eta and not safe and not f.preview then
+        if lean and s.request==2 and q.danger_set==2 and o.body_attack_set==2
+            and o.quest_asset_id=="650002" and o.motion_bank_id==2 and (o.motion_id==86 or o.motion_id==87)
+            and o.drawn and not q.overlap and q.tracks==q.total and q.total>0 and age<.055
+            and motion and not motion.weak and motion.error and motion.error<.45 and motion.limit>=b
+            and #list>0 and #list<=72 and q.gap<5 and q.lower and q.lower>0 then
+            job={result=q,list=list,obs=o,a=a,b=b,drift=drift,sweep=true}
+        end
+        return q
+    end
     local walk_speed=o.drawn and 1.85 or (o.stamina_ratio or 1)<.22 and 3.45 or 5.5
     -- For pathological piles of shapes retain all primary intersections,
     -- skip only speculative directional scoring. No untested route is safe.

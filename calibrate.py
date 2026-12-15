@@ -388,26 +388,9 @@ class TrialSession:
         if (bag.get("inventory",{}).get(item) or 0) <= 0:
             self.event("end", verified=False, reason="Item absent")
             return
-        if item == "demon_powder" and bag.get("buffs",{}).get("powder") != 0:
-            self.event("end", verified=False, reason="Powder active or timer unreadable")
+        if not (0 < (bag.get("hp") or 0) < (bag.get("max_hp") or 0)):
+            self.event("end", verified=False, reason="Healing requires missing HP")
             return
-        if item != "demon_powder" and not (0 < (bag.get("hp") or 0) < (bag.get("max_hp") or 0)):
-            self.event("end", verified=False, reason="No confirmed missing HP; healing item not requested")
-            return
-        selected_route = self.measure_style == "selected"
-        if selected_route:
-            for _ in range(45):
-                f = self.update()
-                if type(f.get("selected")) is not int or type(f.get("wanted")) is not int:
-                    self.event("end",verified=False,reason="Item bar identity unavailable")
-                    return
-                if f["selected"] == f["wanted"]:
-                    break
-                self.press("next_item")
-                self.wait(lambda row: False,.23)
-            else:
-                self.event("end",verified=False,reason="Desired item not found on the item bar")
-                return
         start = self.frame.get("player_position")
         def travel(p,q):
             if not p or not q or not all(k in p and k in q for k in ("x","y","z")):
@@ -422,40 +405,18 @@ class TrialSession:
             self.event("end",verified=False,reason="Sheathed sprint and displacement not confirmed")
             return
         self.moving_item_frames = []
-        physical = None
-        if selected_route:
-            f = self.update()
-            bag = f.get("pouch") or {}
-            if (not sprinting(f) or type(f.get("wanted")) is not int or f.get("selected")!=f["wanted"]
-                    or f.get("usable") is not True or not (bag.get("inventory",{}).get(item) or 0)):
-                self.ctrl.release()
-                self.moving_item_frames=None
-                self.event("end",verified=False,reason="Could not reconfirm the selected, usable item during sprint")
-                return
-            if ((item=="demon_powder" and (bag.get("buffs") or {}).get("powder")!=0)
-                    or (item!="demon_powder" and not 0 < (bag.get("hp") or 0) < (bag.get("max_hp") or 0))):
-                self.ctrl.release()
-                self.moving_item_frames=None
-                self.event("end",verified=False,reason="The health deficit or inactive buff no longer applies")
-                return
-            physical={"name":item,"requested":True,"tick":f["tick"],"at":f["t"],"before":bag,
-                      "position":f.get("player_position"),"action":f.get("base_action"),"evidence":{
-                          "route":"verified_item_bar_E", "selected":f["selected"], "wanted":f["wanted"],
-                          "approach_displacement":travel(start,f.get("player_position"))}}
-            self.press("approach",1.60,sprint=True,use_selected=True)
-        else:
-            self.quick_request = uuid.uuid4().hex
-            self.event("quick_request",item=item,request=self.quick_request,
-                       approach_displacement=travel(start,self.frame.get("player_position")))
-            self.control(True)
+        self.quick_request = uuid.uuid4().hex
+        self.event("quick_request",item=item,request=self.quick_request,
+                   approach_displacement=travel(start,self.frame.get("player_position")))
+        self.control(True)
         end = time.monotonic()+4.6
-        renew = time.monotonic()+.6 if selected_route else 0
+        renew = 0
         while time.monotonic()<end:
             f = self.update()
             if f.get("quick_error"):
                 raise RuntimeError(f["quick_error"])
             receipt = f.get("quick_use",{})
-            if not selected_route and receipt.get("request")==self.quick_request and not receipt.get("requested"):
+            if receipt.get("request")==self.quick_request and not receipt.get("requested"):
                 break
             if time.monotonic()>=renew:
                 self.press("approach",1.6,sprint=True)
@@ -463,7 +424,7 @@ class TrialSession:
             time.sleep(.004)
         self.ctrl.release()
         frames,self.moving_item_frames = self.moving_item_frames,None
-        receipt = physical or next((r["quick_use"] for r in frames if (r.get("quick_use") or {}).get("request")==self.quick_request),{})
+        receipt = next((r["quick_use"] for r in frames if (r.get("quick_use") or {}).get("request")==self.quick_request),{})
         self.quick_request=None
         self.control(True)
         base=receipt.get("before",{})
@@ -484,15 +445,13 @@ class TrialSession:
                 actions.append({"action":a,"after_s":t,"moved":round(path,3)})
             b=r.get("pouch",{})
             count=b.get("inventory",{}).get(item)
-            timer=(b.get("buffs") or {}).get("powder")
             hp=b.get("hp")
-            effect = ("pouch_decreased" if count is not None and potion_count is not None and count<potion_count
-                      else "powder_timer_started" if item=="demon_powder" and (timer or 0)>0 else None)
+            effect="pouch_decreased" if count is not None and potion_count is not None and count<potion_count else None
             pos=travel(receipt.get("position"),current)
             if first_effect is None and effect:
                 first_effect={"kind":effect,"after_s":t,"tick":r["tick"],"path":round(path,3),
-                              "displacement":pos,"action":a,"count":count,"powder":timer,"hp":hp}
-            if first_hp is None and item!="demon_powder" and hp is not None and hp>base.get("hp",hp):
+                              "displacement":pos,"action":a,"count":count,"hp":hp}
+            if first_hp is None and hp is not None and hp>base.get("hp",hp):
                 first_hp={"after_s":t,"hp":hp,"displacement":pos,"action":a}
         self.event("end",verified=bool(receipt.get("requested") and first_effect),
                    receipt=receipt,first_effect=first_effect,first_hp_rise=first_hp,actions=actions,
@@ -500,7 +459,7 @@ class TrialSession:
         print(item, "requested:",receipt.get("requested"),"effect:",first_effect,"HP change:",first_hp,flush=True)
 
 
-def measure(game, ctrl, suite, condition, seconds, item="demon_powder", route="quick"):
+def measure(game, ctrl, suite, condition, seconds, item="max_potion", route="quick"):
     deadline = time.monotonic() + 30
     while not ctrl.foreground():
         if time.monotonic() > deadline:
@@ -508,7 +467,7 @@ def measure(game, ctrl, suite, condition, seconds, item="demon_powder", route="q
         time.sleep(.05)
     session = TrialSession(game, ctrl, condition)
     if suite == "pouch":
-        session.measure_item = "demon_powder"
+        session.measure_item = item
     elif suite == "moving-item":
         session.measure_item, session.measure_style = item,route
     folder = ROOT / "calibration" / "runs" / (time.strftime("%Y%m%d-%H%M%S") + "-" + session.token[:6])
@@ -517,7 +476,7 @@ def measure(game, ctrl, suite, condition, seconds, item="demon_powder", route="q
                 "input_backend":ctrl.backend}
     if suite == "moving-item":
         metadata["item"] = session.measure_item
-        metadata["use_path"] = "Items.quick_use" if route=="quick" else "verified_item_bar"
+        metadata["use_path"] = "Items.quick_use"
     write(folder / "session.json", metadata)
     lock = (session.folder / "worker.lock").open("a+b")
     lock.seek(0)
@@ -567,36 +526,12 @@ def measure(game, ctrl, suite, condition, seconds, item="demon_powder", route="q
             session.wait(lambda f: False, seconds)
             session.event("end")
         if suite == "pouch":
-            session.label = "pouch-demon-powder"
-            session.event("start")
-            if session.frame.get("drawn"):
-                session.press("sheathe", .14)
-                if not session.wait(lambda f: not f.get("drawn") and f.get("base_action", "").endswith(".cIdle"), 5):
-                    raise RuntimeError("Hunter could not sheathe")
-            bag = session.frame.get("pouch", {})
-            before = bag.get("inventory", {}).get("demon_powder", 0)
-            if (bag.get("buffs") or {}).get("powder", 0) > 0 or not before:
-                raise RuntimeError("Powder already active or missing; skipping consumption")
-            seen = []
-            for i in range(45):
-                f = session.update()
-                if type(f.get("selected")) is not int or type(f.get("wanted")) is not int:
-                    raise RuntimeError("Item bar unreadable: " + str(f.get("cursor_error", f.get("selected"))))
-                if f["selected"] == f["wanted"] and f.get("usable"):
-                    session.wait(lambda row: False, .10)
-                    if session.frame.get("selected") != f["wanted"]:
-                        continue
-                    session.press("use_selected")
-                    break
-                seen.append(f["selected"])
-                session.press("next_item")
-                session.wait(lambda row: False, .23)
-            else:
-                raise RuntimeError("Item bar did not select the powder: " + str(seen))
-            verified = session.wait(lambda f: f.get("pouch",{}).get("buffs",{}).get("powder", 0)>0
-                or f.get("pouch",{}).get("inventory",{}).get("demon_powder",before)<before, 5)
-            session.event("end", verified=verified, pouch=session.frame.get("pouch"), before_count=before)
-            print("Powder verified:", verified, session.frame.get("pouch"), flush=True)
+            session.label = "read-pouch"
+            session.event("start", source="no inputs dispatched")
+            session.wait(lambda f: bool((f.get("pouch") or {}).get("inventory")),1.5)
+            bag=session.frame.get("pouch") or {}
+            session.event("end", pouch=bag)
+            print(json.dumps(bag,ensure_ascii=False))
     finally:
         ctrl.release()
         session.control(False)
@@ -617,8 +552,8 @@ def main():
                                          "left", "right", "down", "up", "measure", "position", "dismount",
                                          "restock", "box-side"])
     parser.add_argument("--suite", choices=["probe", "moves", "cancel", "edge", "combo", "pouch", "observe", "mobility", "mobility-sheathe", "moving-item", "protection", "protection-extra", "protection-check", "all"], default="all")
-    parser.add_argument("--item",choices=["demon_powder","max_potion","mega_potion"],default="demon_powder")
-    parser.add_argument("--route",choices=["quick","selected"],default="quick")
+    parser.add_argument("--item",choices=["max_potion","mega_potion"],default="max_potion")
+    parser.add_argument("--route",choices=["quick"],default="quick")
     parser.add_argument("--seconds", type=float, default=25)
     parser.add_argument("--condition", choices=["air", "dummy"], default="air")
     parser.add_argument("--turn", type=float, default=0)
@@ -628,7 +563,7 @@ def main():
     args = parser.parse_args()
     game = args.game.resolve()
     ctrl = controller_for(game / "MonsterHunterWilds.exe",args.input,
-                          read_only=args.mode=="measure" and args.suite=="observe")
+                          read_only=args.mode=="measure" and args.suite in ("observe","pouch"))
     try:
         if ctrl.backend=="gamepad" and not ctrl.wait_for_game(
                 lambda: ctypes.windll.user32.GetAsyncKeyState(0x77) & 0x8000):

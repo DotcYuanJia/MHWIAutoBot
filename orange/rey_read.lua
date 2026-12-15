@@ -1,3 +1,4 @@
+local Attention=require("orange.rey_target")
 -- Mirror calibration/rey_branches.py. A *forecast* is a prior for the
 -- next attack. The time to a change is NOT time left until a collision.
 local model=require("orange.rey_branches")
@@ -5,7 +6,7 @@ local Evidence=require("orange.policy.evidence")
 local R={}
 local function family(m) return model.family[m] or m end
 local function valid(o)
-    return o.quest_id==450 and o.target_profile=="rey_dau" and o.target_legendary==2
+    return Attention.assigned(o) and o.target_profile=="rey_dau" and o.target_legendary==2
         and o.weapon_type==0 and o.target_found and (o.target_unique_index or -1)>=0
         and (o.distance or 99)<=42 and (o.health_ratio or 0)>0 and (o.target_hp or 0)>0
         and not (o.ending or o.result or o.failed or o.loading or o.mounted)
@@ -90,7 +91,7 @@ function R.observe(c,o,t,move)
         c.reading=s
     end
     local k=family(move)
-    o.rey_selection=cursor(o,t,move)
+    if o.quest_id==450 then o.rey_selection=cursor(o,t,move) end
     if k=="air_down" then k="pass_end" end
     local again=move==s.move and k=="middle" and s.frame and s.frame>=140 and o.action_frame<40
     if s.move~=move or again then
@@ -107,6 +108,8 @@ function R.observe(c,o,t,move)
     o.rey_tempo={rate=rate,measured=s.speed~=nil,repeat_shot=k=="middle" and s.prev==move or nil,
         previous=s.prev,serial=s.serial}
     s.time,s.frame,s.bank,s.id=t,o.action_frame,o.motion_bank_id,o.motion_id
+    -- A fresh engine request belongs to this hunt. Branch frequencies
+    -- and cursor hints were fitted on the original quest only.
     local q=o.enemy_intent
     if Evidence.changing(q) then
         local m=Evidence.request(q,t)
@@ -115,6 +118,7 @@ function R.observe(c,o,t,move)
         end
         return
     end
+    if o.quest_id~=450 then return end
     if not s.prediction then s.prediction=sample(o,s,k,model.rules[k],t) end
     if s.prediction then o.rey_forecast=s.prediction end
 end

@@ -1,5 +1,6 @@
-"""Optional read-only stopping conditions for a short 600100 sample."""
+"""Optional read-only stopping conditions for the two solo Rey Dau events."""
 from dataclasses import dataclass
+from autobot.quests import rey_mission
 
 
 def short(value):
@@ -26,9 +27,9 @@ class Trial:
         if now > self.seconds+180 and self.first is None:
             return "no contact within travel budget"
         if (self.first is not None and foreground and o.get("health")==0 and not o.get("loading")
-                and o.get("quest_id") in (450,-1,None) and name(o).startswith("cDie")):
+                and (rey_mission(o) or o.get("quest_id") in (-1,None)) and name(o).startswith("cDie")):
             return "faint after contact"
-        if (not foreground or phase!="hunt" or o.get("quest_id")!=450 or o.get("target_id")!=23
+        if (not foreground or phase!="hunt" or not rey_mission(o) or o.get("target_id")!=23
                 or o.get("target_legendary")!=2 or o.get("weapon_type")!=0
                 or not o.get("target_found") or not o.get("playing") or o.get("loading")):
             self.previous=self.stroke=None

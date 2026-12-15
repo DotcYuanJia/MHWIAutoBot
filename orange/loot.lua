@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- Selected quest post-clear interaction and result UI. Calls to receiveAll are the
 -- same UI operation as the game's Receive All button. No inventory writes.
 local Q = require("orange.quest")
@@ -77,8 +78,9 @@ end
 function Loot:skip(now,obs,done,available)
     local r=self.report
     local elapsed,limit=r.return_timer,r.return_limit
-    if self.backend~="gamepad" or self.goal.asset_id~="600100"
-        or obs.quest_id~=450 or not (self.uid or self.address) or obs.playing~=false
+    if self.backend~="gamepad" or not ReyTarget.event(self.goal.asset_id)
+        or not ReyTarget.mission(obs) or (self.goal.asset_id=="650002" and (obs.quest_asset_id~=self.goal.asset_id
+            or self.goal.mission_id~=obs.quest_id)) or not (self.uid or self.address) or obs.playing~=false
         or obs.failed or obs.result or obs.ending or not elapsed or not limit
         or limit<40 or elapsed<0 or limit-elapsed<2.4 then return end
     if self.skip_until and now<self.skip_until then
@@ -211,29 +213,23 @@ end
 local function group_entries(group, entries)
     local count=call(group,"get_ItemInfoSize")
     if type(count)~="number" or count<0 or #entries+count>512 then return end
-    local pending=0
     for j=0,count-1 do
         local item=call(group,"getItemInfo",j)
-        local received=prop(item,"get_IsReceived","IsReceived")
-        if type(received)~="boolean" then return end
-        if not received then pending=pending+1 end
         entries[#entries+1]={item_id=call(item,"get_ItemId"), quantity=call(item,"get_Num"),
-            equipment_index=call(item,"get_equipIndex"), received=received}
+            equipment_index=call(item,"get_equipIndex")}
     end
-    return pending
+    return true
 end
 
 local function reward_entries(info)
     local groups=call(info,"get_RewardItems")
     local n=call(groups,"get_Count")
     if type(n)~="number" or n<0 or n>100 then return end
-    local entries, pending={}, 0
+    local entries={}
     for i=0,n-1 do
-        local count=group_entries(call(groups,"get_Item",i),entries)
-        if count==nil then return end
-        pending=pending+count
+        if not group_entries(call(groups,"get_Item",i),entries) then return end
     end
-    return pending,#entries,entries
+    return #entries,entries
 end
 
 local function screen(gui,id)
@@ -269,8 +265,7 @@ function Loot:notice(now,gui)
     elseif kind=="GUI070000_DLG02" and self.last_claim_mode then
         local record=r.claims[self.last_claim_mode]
         record.sent_to_box,record.verified,record.remaining=true,true,0
-        if self.last_claim_mode=="REWARD" then self.reward_verified=true end
-        action,detail="confirm","Acknowledging that the game sent all items to the box"
+        action,detail="confirm","Close the informational reward dialog"
     else
         return "rewards","Waiting for a recognized reward dialog",nil,r
     end
@@ -284,7 +279,7 @@ function Loot:notice(now,gui)
     return "rewards",detail,nil,r
 end
 
-function Loot:rewards(now, gui, info, module)
+function Loot:rewards(now, gui, info)
     local r=self.report
     self.result_seen=true
     if not clear or not info or call(info,"get_MissionId")~=self.goal.mission_id or call(info,"get_QuestEndType")~=clear then
@@ -316,11 +311,30 @@ function Loot:rewards(now, gui, info, module)
         end
         local record=r.claims[mode]
         if not record then record={initial=count,requests=0}; r.claims[mode]=record end
+        -- Some ten-star appraisals show a second non-empty grid after a
+        -- sent-to-box receipt and a sampled zero. The cursor can be on
+        -- Sell All here. Recheck the actual mode and count before another
+        -- receiveAll call. Never send a generic confirm on a positive count.
+        if count>0 and judge_stage and mode=="JUDGE" and record.empty_seen
+            and record.requests>0 and (record.reopened or 0)<3 then
+            record.empty_seen=nil
+            record.pending_grid=true
+            record.sent_to_box=nil
+            record.continue_tries=0
+        end
         record.remaining=count
         if count>0 then
             record.verified=false
-            if mode=="REWARD" then self.reward_verified=false end
-            if record.requests==0 or (record.after_count and count<record.after_count and now>=self.next_input) then
+            if record.pending_grid and count~=record.pending_count then
+                record.pending_count,record.pending_since=count,now
+            end
+            local ready=record.pending_grid and now-record.pending_since>=.35 and now>=self.next_input
+            if record.requests==0 or ready or (not record.pending_grid and record.after_count
+                and count<record.after_count and now>=self.next_input) then
+                if ready then
+                    record.reopened=(record.reopened or 0)+1
+                    record.pending_grid,record.pending_count,record.pending_since=nil,nil,nil
+                end
                 self.next_input=now+1.5
                 self.last_claim_mode=mode
                 record.requests=record.requests+1
@@ -330,8 +344,9 @@ function Loot:rewards(now, gui, info, module)
             end
             return "rewards","Waiting for Receive All to clear the reward grid",nil,r
         end
+        record.empty_seen=true
+        record.pending_grid,record.pending_count,record.pending_since=nil,nil,nil
         record.verified=true
-        if mode=="REWARD" then self.reward_verified=true end
         if now>=self.next_input and (record.continue_tries or 0)<4 then
             self.next_input=now+1.3
             record.continue_tries=(record.continue_tries or 0)+1
@@ -340,32 +355,18 @@ function Loot:rewards(now, gui, info, module)
         return "rewards","Reward grid clear",nil,r
     end
     if not summary then return "quest_end","Waiting for a recognized result page",nil,r end
-    if now>=(self.next_read or 0) then
-        self.next_read=now+0.4
-        r.entry_pending,r.entry_total,r.materials=reward_entries(info)
-        if r.entry_pending==0 and ((r.entry_total or 0)>0 or call(module,"hasReward")==false) then
-            self.reward_verified=true
-        end
-        if r.claims.JUDGE and not r.claims.JUDGE.verified then
-            local judged={}
-            local pending=group_entries(call(info,"get_JudgeItems"),judged)
-            if pending==0 and #judged>0 then
-                r.claims.JUDGE.verified,r.claims.JUDGE.remaining,r.appraised=true,0,judged
-            end
-        end
+    -- Keep report metadata, but never wait on a separate inventory receipt.
+    if not self.beyond_rewards then
+        r.entry_total,r.materials=reward_entries(info)
     end
-    if not self.reward_verified or (r.entry_pending or 0)>0 then
-        return "rewards","Waiting for proof that all quest rewards were received",nil,r
-    end
-    if r.claims.JUDGE and not r.claims.JUDGE.verified then return "rewards","Appraisal rewards still unverified",nil,r end
     self.beyond_rewards=true
     if self.last_summary~=state then self.last_summary,self.page_attempts=state,0 end
     -- First clear can show an additional unlock list under FIX_RESULT_LIST.
     if now>=self.next_input and self.page_attempts<10 then
         self.next_input,self.page_attempts=now+1.3,self.page_attempts+1
-        return "rewards","Closing the verified quest summary",{action="confirm"},r
+        return "rewards","Closing the quest summary",{action="confirm"},r
     end
-    return "rewards","Waiting for the verified quest summary to close",nil,r
+    return "rewards","Waiting for the quest summary to close",nil,r
 end
 
 function Loot:step(now, obs)
@@ -381,7 +382,7 @@ function Loot:step(now, obs)
     if obs.result or call(gui,"isQuestResultFlowActive")==true then
         self.info=nil
         local module=call(gui,"getQuestResult")
-        return self:rewards(now,gui,call(module,"get_QuestResult"),module)
+        return self:rewards(now,gui,call(module,"get_QuestResult"))
     end
     if obs.quest_id==self.goal.mission_id and obs.success==true then
         local mission=sdk.get_managed_singleton("app.MissionManager")
@@ -391,6 +392,6 @@ function Loot:step(now, obs)
 end
 
 function Loot:settled()
-    return self.result_seen==true and self.reward_verified==true and self.beyond_rewards==true
+    return self.result_seen==true and self.beyond_rewards==true
 end
 return Loot

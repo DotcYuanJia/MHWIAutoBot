@@ -1,3 +1,6 @@
+local ItemBusy=require("orange.policy.items").busy
+local ReyTarget=require("orange.rey_target")
+local Stow=require("orange.stow")
 -- Arch-tempered Rey Dau, 600100. The airborne cannon has a retreat,
 -- a tracking shot, a recoil and a landing. Its landing point is NOT
 -- the foot of the ray. Never aim at an airborne head using 3D range.
@@ -18,7 +21,7 @@ local free={cIdle=true,cIdleTurn=true,cMove=true,cMoveStop=true,cAimIdle=true,cA
     cWpMoveOff=true,cWalk=true,cWalkStop=true,cDodgeToDash=true,cDodgeToRun=true,
     cAttackToWalk=true,cAttackToWalkLater=true,cGuardEnd=true}
 local function pilot(c,o,riding)
-    return c.config and c.config.input_backend=="gamepad" and o.quest_id==450
+    return c.config and c.config.input_backend=="gamepad" and ReyTarget.assigned(o)
         and o.target_id==23 and o.target_legendary==2 and o.target_profile=="rey_dau"
         and o.weapon_type==0 and o.target_found and o.target_unique_index and o.target_object_address
         and o.in_combat and o.mounted==(riding==true) and o.target_hp and o.target_hp>0 and (o.health_ratio or 0)>.33
@@ -53,7 +56,7 @@ function A.wait_guard(c,o,h,m,delay)
         or not e or e.source~="warning" or not e.lead or not e.ground_gap or e.ground_gap>6.65
         or not o.rail_point_age or o.rail_point_age<0 or o.rail_point_age>.66
         or o.ground_events or o.ground_escape or o.storm or o.body_attack_read_error
-        or (o.body_attack_shapes or 0)>0 or o.ground_sensor_error or o.item_pending
+        or (o.body_attack_shapes or 0)>0 or o.ground_sensor_error or ItemBusy(o)
         or c.charge_until or c.tackle_setup or c.offset_cast or c.block_carry
         or o.gs_flags and o.gs_flags.guard_locked then return end
     if not (o.move_action_enabled or h=="cAttackToWalk" or h=="cAttackToWalkLater") then return end
@@ -167,7 +170,7 @@ local function protected(c,o,t)
     local hit=o.hit_forecast
     return o.storm or o.ground_escape or o.rail_escape or o.rey_spark_frame or o.ground_sensor_error
         or o.body_attack_read_error or (o.body_attack_shapes or 0)>0
-        or hit and (hit.entry or hit.eta) or o.item_pending
+        or hit and (hit.entry or hit.eta) or ItemBusy(o)
         or c.offset_cast or c.tackle_setup or c.block_carry or (c.guard_until or 0)>t
         or o.enemy_intent and (o.enemy_intent.change_requested or o.enemy_intent.change_trigger
             or o.enemy_intent.next_name or o.enemy_intent.end_trigger)
@@ -365,12 +368,10 @@ local function approach(c,o,t,q,a,h)
     local u,v=q.u,q.v
     local dir=o.bearing_deg
     if a.stage=="shot" and o.action_frame>=20 then
-        -- Runners cover about 7.6 m/s, a moving sheath covers only 5 m
-        -- over the first 1.86 s. Cut off centre when we cannot get behind
-        -- the muzzle. The ordinary guard/evade decision still owns release.
+        -- Integrate only the remaining base clip before running. The
+        -- ordinary guard/evade decision still owns the actual release.
         local secs=max(0,a.left/63-.20)
-        local slow=h=="cWpMoveOff" and max(0,110-(o.hunter_action_frame or 0))/60 or o.drawn and 1.86 or 0
-        local reach=min(slow,secs)*2.7+max(0,secs-slow)*7.25
+        local reach=Stow.sprint_reach(o,h,secs)
         local side=q.flank or (a.side>0 and 1 or -1)
         local lateral=side*(d<6 and 2.42 or clamp(2.8+(d-reach)*.24,2.8,5.8))
         local fore=d<6 and -.35 or .10
@@ -484,7 +485,7 @@ end
 function A.ride(c,o,t,sign)
     local a=o.air_rail
     if not a or not o.mounted or (o.health_ratio or 0)<.58 or o.ground_events or o.beam_events
-        or protected(c,o,t) or o.sharpening or c.sharpening or c.sharpen_select
+        or protected(c,o,t) or o.sharpening or c.sharpening
         or t<(c.next_mount or 0) or (o.body_attack_distance or 99)<7 or o.slinger_aim_active then return end
     local dir,err,far
     if a.jaw and (a.stage~="land" or o.action_frame<115) then

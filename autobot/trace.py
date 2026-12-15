@@ -1,5 +1,6 @@
 """Keep the recorder separate from the foreground and emergency stop loop."""
 import json
+from .quests import REY_EVENTS
 
 
 class TraceWriter:
@@ -8,7 +9,7 @@ class TraceWriter:
         self.started = self.flush_at = started
         self.version = version
         self.operation = command["operation"]
-        self.pilot = command.get("quest") == "600100"
+        self.pilot = command.get("quest") in REY_EVENTS
         self.detailed = self.operation in ("shadow", "drill") or (self.operation == "hunt" and self.pilot)
         self.buffered = command["config"].get("lean", False)
         self.previous = self.phase = self.detail = None

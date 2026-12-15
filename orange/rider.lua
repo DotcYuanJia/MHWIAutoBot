@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- Stay near the assigned monster after a rescue. World displacement
 -- separates the rider's own retreat from a monster that changed zones.
 local Rider={}
@@ -8,13 +9,14 @@ local steering={cPorterRideDash=true,cPorterRideRun=true,cPorterRideTurn90=true,
     cPorterRideTurn180=true,cPorterRideSplint=true,cPorterRideIdle=true,cPorterRideWalk=true}
 local travel={cGlide=true,cDyingGlide=true,cSearchFly=true,cSmellSearchMaxFly=true,cSmellSearchMinFly=true,
     cGlideHightFlappingNavi=true,cGlideHightNavi=true,cDyingDash=true}
+local hovering={cSearchFly=true,cSmellSearchMaxFly=true,cSmellSearchMinFly=true}
 Rider.travel=travel
 local function position(p)return p and type(p.x)=="number" and type(p.z)=="number" end
 local function clamp(x,a,b)return math.max(a,math.min(b,x)) end
 
 function Rider.read(c,o,now,h,move,crossing,through,recovery)
     if not o.mounted or not o.target_found or not o.target_unique_index or not o.bearing_deg
-        or o.quest_id~=450 or o.target_profile~="rey_dau" or o.target_legendary~=2
+        or not ReyTarget.assigned(o) or o.target_profile~="rey_dau" or o.target_legendary~=2
         or o.damage_action or not steering[h] or not position(o.player_position)
         or not position(o.target_position) then return end
     local rescue=c.rescue
@@ -25,18 +27,22 @@ function Rider.read(c,o,now,h,move,crossing,through,recovery)
     -- 96af2f L4830: hovering inside the arrival zone counted as
     -- migration until the first dive started, trapping the rider
     -- in a 16 s orbit. Require slow displacement and a fresh head.
-    if c.config and c.config.input_backend=="gamepad" and move=="cSearchFly"
-        and o.target_airborne and o.mount_navigating and not rescue and not crossing
+    local ten=o.quest_asset_id=="650002" and c.config and c.config.input_backend=="gamepad"
+    if c.config and c.config.input_backend=="gamepad" and (move=="cSearchFly" or ten and hovering[move])
+        and o.target_airborne and (o.mount_navigating or ten) and not rescue and not crossing and not through
         and not o.in_combat and (o.health_ratio or 0)>.50 and (o.head_age or 1)<.17
-        and math.abs(o.head_bearing_deg or 180)<28 and (o.body_attack_shapes or 0)==0
+        and (math.abs(o.head_bearing_deg or 180)<28 or ten and d<=16)
+        and not (o.beam_risk or o.storm or o.ground_escape or o.body_attack_read_error or o.ground_sensor_error)
+        and (o.body_attack_shapes or 0)==0
         and p.y and t.y and math.abs(p.y-t.y)<=5.8 and not o.item_pending and now>=(c.next_mount or 0) then
         local prev=c.hover
-        if not prev or prev.uid~=o.target_unique_index or now<=prev.at or now-prev.at>.48 then
-            c.hover={at=now,x=t.x,z=t.z,uid=o.target_unique_index}
-        elseif now-prev.at>=.225 then
+        if not prev or prev.uid~=o.target_unique_index or prev.owner~=o.target_object_address
+            or now<=prev.at or now-prev.at>.48 then
+            c.hover={at=now,x=t.x,z=t.z,uid=o.target_unique_index,owner=o.target_object_address}
+        elseif now-prev.at>=(ten and .18 or .225) then
             local speed=math.sqrt((t.x-prev.x)^2+(t.z-prev.z)^2)/(now-prev.at)
-            c.hover={at=now,x=t.x,z=t.z,uid=o.target_unique_index}
-            if d>=13 and d<=23 and speed<=3.35 then
+            c.hover={at=now,x=t.x,z=t.z,uid=o.target_unique_index,owner=o.target_object_address}
+            if (ten or d>=13) and d<=(ten and 20 or 23) and speed<=3.35 then
                 o.ride_orbit={mode="land_hover",distance=d,target_speed=speed}
                 return "dismount"
             end
@@ -72,7 +78,13 @@ function Rider.read(c,o,now,h,move,crossing,through,recovery)
     if s.best-d>2 then s.best,s.gain=d,now end
     local hp=o.health_ratio or 0
     local elapsed=rescue and now-(rescue.riding_since or now) or 0
-    local hurt=rescue and hp<.45 and elapsed<4.2
+    -- Reserve one more pass only when the rescue has something left
+    -- to verify or use. Unconfirmed GUI requests do not restore HP.
+    local critical=rescue and hp<.27 and c.config and c.config.input_backend=="gamepad"
+        and (o.item_pending or rescue.drink_at and now-rescue.drink_at<3.2
+            or not rescue.drink_at and c.can_use and c:can_use(o,"mega_potion",now))
+    local limit=critical and 8.4 or 4.2
+    local hurt=rescue and hp<.45 and elapsed<limit
     local hazard=crossing or through or (o.body_attack_distance or 99)<6
     local radius=hurt and 18 or hazard and 14 or 10
     local info={age=now-s.start,distance=d,away=s.speed,goal=radius,rescue=not not rescue,crossing=crossing}
@@ -87,11 +99,14 @@ function Rider.read(c,o,now,h,move,crossing,through,recovery)
             and (o.motion_id==153 or o.motion_id==154) and move and move:find("Glide",1,true)
             and (o.action_frame or 0)>18 and d<=21 and (o.head_distance or 99)<17
             and (o.head_age or 1)<.175 and math.abs(o.bearing_deg)<49 and not o.ground_events
-        if not hurt and (d<=15.5 or (d<=20 and punish) or brake) then
+        local arriving=ten and d<=19 and s.speed< -3 and (o.aim_age or 1)<=.18
+            and (o.aim_distance or 99)<15 and not o.storm and not o.ground_escape
+            and not o.item_pending and not o.beam_risk and (o.body_attack_shapes or 0)==0
+        if not hurt and (d<=15.5 or (d<=20 and punish) or brake or arriving) then
             info.mode="land"
             return "dismount"
         end
-        if rescue and elapsed>=4.2 and hp<.45 and d>=16 and d<=29 then
+        if rescue and not hurt and hp<.45 and d>=16 and d<=29 then
             info.mode="recover_on_foot"
             return "dismount"
         end
@@ -137,6 +152,8 @@ function Rider.read(c,o,now,h,move,crossing,through,recovery)
         and (d<radius+3 or math.cos(math.rad(angle))>=0)
     return "strafe",{direction=headings[best+1],move_yaw=smooth and yaw or nil,
         sprint=(ray~=nil and ray~=false) or (crossing=="wing" and math.abs(info.inward)<.60)
-        or not hurt and d>24 and s.speed<3.5,duration=.24}
+        or not hurt and d>24 and s.speed<3.5
+        or ten and not hurt and not crossing and not o.item_pending and d>17.5
+            and info.inward>.6 and s.speed<2.5,duration=.24}
 end
 return Rider

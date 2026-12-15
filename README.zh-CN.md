@@ -2,11 +2,14 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [MIT](LICENSE)
 
-《怪物猎人 荒野》Steam 版离线单人狩猎机器人。大剑猎人带随从猫，自动接单、补给、赶路、战斗、剥取、领奖并回营。
+《怪物猎人 荒野》Steam 版离线单人狩猎实验。大剑猎人带随从猫，自动接单、追踪、战斗、剥取和领奖。结算页关闭时停止输入。
 
-**无言的闪光 · 历战王煌雷龙 · 17 分 59.63 秒 · 零力尽** · [实测战斗版本](https://github.com/DotcYuanJia/MHWIAutoBot/commit/754ea9ef9fa38f9bae2d4782a3d888712e3252b2)
+| 历战王煌雷龙 | 任务编号 | 单人通关 |
+| --- | --- | ---: |
+| 10★ 沙之古城的睥睨者 | `650002` | **24:31.79** |
+| 8★ 无言的闪光 | `600100` | [17:59.63](https://github.com/DotcYuanJia/MHWIAutoBot/commit/754ea9ef9fa38f9bae2d4782a3d888712e3252b2) |
 
-战斗决策已拆成独立阶段。猎人会预判煌雷龙空中雷射后的落地位置，对开放弱点和伤口使用集中贯穿斩，并在开眠时争取用真蓄末段首中头部。后续的强横扫衔接、防御时机和地形选路修正仅做了离线验证。
+猎人预判破绽提前蓄力，怪物变招时可以肩撞、防御、上捞相杀或翻滚。角部弱点露出时优先用集中贯穿斩。倒地后判断追击风险，安全时尽快起身。鹭鹰龙负责赶路、脱离、回血和磨刀。
 
 <p align="center">
   <img src="docs/media/rey-roar-tackle.gif" width="49%" alt="肩撞顶吼" />
@@ -28,22 +31,22 @@ python bot.py install
 
 游戏已启动时，在 REFramework 里选择 **ScriptRunner → Reset scripts** 并收起面板。进入离线营地，装备大剑，使用默认 Xbox 键位，集中模式设为按住。
 
-双击 `开始狩猎.cmd`，输入任务编号或直接回车选择 `600100`，随后切回游戏。**F8 停止输入**，任务可能继续计时，狩猎会消耗道具。
+双击 [开始狩猎.cmd](开始狩猎.cmd)，输入 `650002` 挑战十星，或直接回车选八星（`600100`），随后切回游戏。**F8 停止输入**，任务可能继续计时，狩猎会消耗道具。猫饭和增益需另行安排。
 
-使用键鼠时可跳过驱动和第一条命令，运行 `python bot.py run --quest 600100 --input keyboard`。
-
-默认任务为 `600100`。其他委托的战斗策略仍需分别验证。
+使用键鼠可跳过驱动和第一条命令，运行 `python bot.py run --quest 650002 --input keyboard`。
 
 <details>
-<summary>其他命令与离线测试</summary>
+<summary>任务搜索、战报、录像与离线测试</summary>
 
-可用 `MH_WILDS_GAME_DIR` 指定游戏目录。运行 `check` 时需切回游戏。
+可用英语、简体中文或日语搜索任务名和怪物名。当前重点调校上面两场活动。可用 `MH_WILDS_GAME_DIR` 指定游戏目录，运行 `check` 时需切回游戏。
 
 ```powershell
-python bot.py list --quest 600100
-python bot.py check --quest 600100
-python bot.py --help
+python bot.py list --quest "煌雷龙"
+python bot.py check --quest 650002
+python bot.py run --quest 650002
 ```
+
+默认英文战报与日志保存在 `runs/`。将 `python analyze_hunt.py --lang zh-CN runs/<trace>.jsonl` 中的路径换成实际日志即可生成中文详细复盘。可选用[游戏录像](capture/README.md)。
 
 ```powershell
 python -m pip install numpy lupa

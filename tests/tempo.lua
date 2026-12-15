@@ -166,16 +166,14 @@ do
 end
 do
     local c,o=sample()
-    o.inventory={might_seed=9}
-    o.exchange.stage="topple";o.buffs={seed=0}
-    assert(not c:buff_item(o,2,true))
+    o.inventory={lifepowder=3}
     o.exchange.stage=nil
-    c:powder_receipt({name="might_seed",count=9},9,false)
-    assert(c:can_use(o,"might_seed",2))
-    c:powder_receipt({name="might_seed",count=9},9,false)
-    assert(not c:can_use(o,"might_seed",3))
-    c:powder_receipt({name="might_seed",count=9},8,true)
-    assert(c:can_use(o,"might_seed",4))
+    c:powder_receipt({name="lifepowder",count=3},3,false)
+    assert(c:can_use(o,"lifepowder",2))
+    c:powder_receipt({name="lifepowder",count=3},3,false)
+    assert(not c:can_use(o,"lifepowder",3))
+    c:powder_receipt({name="lifepowder",count=3},2,true)
+    assert(c:can_use(o,"lifepowder",4))
     o.drawn=false;o.slinger_aim_option=0;o.hunter_action_name="app.PlayerCommonAction.cDash"
     o.rock_scan={id=242,source="icon",pos={x=0,y=0,z=0},nearest=.001,status="loaded",
         uid=45,uid_target=4,at=2,gap=3,above=0,distance=17,in_front=true,pitch=5,yaw=5}

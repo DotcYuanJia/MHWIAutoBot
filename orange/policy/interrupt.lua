@@ -9,6 +9,7 @@ local Duel=require("orange.duel")
 local Wing=require("orange.wing_intercept")
 local Flow=require("orange.policy.flow")
 local Hunter=require("orange.policy.hunter")
+local Initiative=require("orange.policy.initiative")
 local recovering=Hunter.recovering
 local M={}
 
@@ -45,7 +46,7 @@ function M.recovery(self,obs,now,ctx)
             {duration=refill+.065,continue_guard=true})
     end
     if GSPlan.covering(self,obs,hunter_move,now) then return nil,"hold guard across overlapping discharge" end
-    local rising,rise_note=Response.rise(self,obs,now,hunter_move,move)
+    local rising,rise_note=Response.rise(self,obs,now,hunter_move,move,ctx.category)
     if rise_note then
         if rising then GSDefense.expect(self,obs,now,rising) end
         return rising,rise_note
@@ -62,13 +63,12 @@ end
 
 function M.threat(self,obs,now,ctx)
     local move,category,hunter_move,plan=ctx.move,ctx.category,ctx.hunter_move,ctx.plan
-    local prepare=ctx.prepare
     local reaction, cue = self:answer_roar(obs,now,move)
     if cue then GSDefense.expect(self,obs,now,reaction); return reaction, cue end
     local slope,slope_note=Response.slope(self,obs,now,hunter_move,category)
     if slope_note then return slope,slope_note end
     -- Threat transitions can interrupt movement and item recovery delays.
-    local defense, reason, response = self:defend(obs, now, move, category)
+    local defense, reason, response = self:defend(obs, now, move, category, ctx)
     if reason then
         ctx.response=response
         GSDefense.expect(self,obs,now,defense)
@@ -82,16 +82,19 @@ function M.threat(self,obs,now,ctx)
         if note then return reply,note end
     end
     if obs.pressure and obs.pressure.mode=="press" then
-        prepare=nil
+        ctx.prepare=nil
         if plan then plan.prepare=nil end
     end
-    ctx.prepare=prepare
     return Flow.next
 end
 
 function M.openers(self,obs,now,ctx)
     local hunter_move=ctx.hunter_move
-    if Offset.reaction(hunter_move) then return nil,"wait for offset follow-up evidence" end
+    if Offset.reaction(hunter_move) then
+        local exit,why=Initiative.after_counter(self,obs,now,ctx)
+        if why then return exit,why end
+        return nil,"wait for offset follow-up evidence"
+    end
     if self.wake.run or Wake.sleeping(obs) then
         local action, note = self.wake:step(obs, now, hunter_move)
         if note then

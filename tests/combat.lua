@@ -28,18 +28,10 @@ local obs = sample("cSearch", 82)
 obs.inventory = {mega_demondrug = 1, demondrug = 2, might_seed = 2, demon_powder = 1}
 obs.buffs = {drug = 0, seed = 0, powder = false}
 local _, intent = action(c, obs, 0)
-equal(intent.item, "mega_demondrug", "prefer stronger drug")
-obs.item_pending = true
-equal(action(c, obs, 0.4), "mount", "pending consumable does not lock departure")
-obs.item_pending = false
-obs.inventory.mega_demondrug, obs.buffs.drug = 0, 1765
-_, intent = action(c, obs, 4)
-equal(intent.item, "might_seed", "seed stacks with drug")
-obs.buffs.seed = true
-_, intent = action(c, obs, 8)
-equal(intent.item, "demon_powder", "powder stacks with seed")
-obs.buffs.powder = 175
-equal(action(c, obs, 12), "mount", "chase instead of repeating active buffs")
+equal(intent.action,"mount","leave all attack buffs to the external mod")
+obs.item_pending=true
+equal(action(c, obs, 5), "mount", "pending receipt does not lock departure")
+obs.item_pending=false
 obs.mounted = true
 equal(action(c, obs, 14), nil, "let Seikret navigate")
 obs.distance = 12
@@ -136,7 +128,7 @@ obs.mounted = false
 obs.hunter_action_name = "app.PlayerCommonAction.cPorterDismountMoving"
 equal(action(c, obs, 3), nil, "wait through dismount animation")
 obs.hunter_action_name = "app.PlayerCommonAction.cRunStop"
-equal(action(c, obs, 3.7), "use_item", "use dust on foot")
+equal(action(c, obs, 3.7), "approach", "no automatic attack buff on foot")
 c = Combat.new()
 obs.hunter_action_name, obs.distance, obs.in_combat = "app.PlayerCommonAction.cIdle", 875, false
 equal(action(c, obs, 0), "mount", "mount before trying to use dust at a distant camp")

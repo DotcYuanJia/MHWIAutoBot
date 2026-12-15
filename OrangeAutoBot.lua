@@ -9,10 +9,10 @@ local perf = require("orange.perf")
 local capture, capture_session, capture_seq
 local supply_at, supply_sample = 0, nil
 local last_quick_token, quick_receipt
-local training_items = {demon_powder=true, max_potion=true, mega_potion=true}
+local training_items = {max_potion=true, mega_potion=true}
 local function read_training_pouch()
     local sample = sensors.sample(false)
-    return {inventory=items.available(), buffs=sample.buffs, hp=sample.health, max_hp=sample.max_health}
+    return {inventory=items.available(), hp=sample.health, max_hp=sample.max_health}
 end
 
 local function request_training_item(frame, cmd, now)
@@ -29,9 +29,7 @@ local function request_training_item(frame, cmd, now)
             quick_receipt.detail="No confirmed sheathed sprint"
         elseif not quest.offline() then quick_receipt.detail="Offline training required"
         elseif (bag.inventory[name] or 0)<=0 then quick_receipt.detail="Item unavailable"
-        elseif name=="demon_powder" and (not bag.buffs or bag.buffs.powder~=0) then
-            quick_receipt.detail="Powder active or timer unreadable"
-        elseif name~="demon_powder" and not (h and max and h>0 and h<max) then
+        elseif not (h and max and h>0 and h<max) then
             quick_receipt.detail="No confirmed missing HP"
         elseif not items.quick_use then quick_receipt.detail="Quick-use API unavailable"
         else
@@ -111,11 +109,6 @@ re.on_application_entry("UpdateBehavior", function()
             local ok, frame = pcall(training.sample, command.cancel_target)
             if not ok then frame = {error=tostring(frame)} end
             if frame.in_training and training_items[command.measure_item] then
-                if command.measure_style~="quick" then
-                    local readable, selected, wanted, usable = pcall(items.cursor, command.measure_item)
-                    frame.selected, frame.wanted, frame.usable = readable and selected, wanted, usable
-                    if not readable then frame.cursor_error = tostring(selected) end
-                end
                 if now >= supply_at then
                     supply_at = now + 0.2
                     supply_sample = read_training_pouch()

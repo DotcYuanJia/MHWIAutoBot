@@ -3,6 +3,7 @@ local Attention=require("orange.rey_target")
 -- clip, not to the last simulated key. Track bits describe opportunities;
 -- only tested input routes can produce a tackle, guard or step here.
 local Defense=require("orange.gs_defense")
+local Stow=require("orange.stow")
 local Hit=require("orange.hit_policy")
 local P={}
 local abs,min,max=math.abs,math.min,math.max
@@ -19,9 +20,9 @@ local idle={cIdle=true,cIdleTurn=true,cMove=true,cMoveStop=true,cAimIdle=true,cA
 -- Body resource 1 only. Never reuse those IDs for shells.
 local light={[0]=true,[1]=true,[3]=true,[6]=true,[7]=true,[12]=true,[15]=true}
 local guardable={[0]=true,[1]=true,[2]=true,[3]=true,[6]=true,[7]=true,[8]=true,[12]=true,[15]=true}
-local function pilot(o)
-    return o and o.target_profile=="rey_dau" and o.quest_id==450 and o.target_legendary==2
-        and o.target_found and o.target_unique_index and o.weapon_type==0 and o.drawn and o.mounted==false
+local function pilot(o,stowing)
+    return o and o.target_profile=="rey_dau" and Attention.assigned(o) and o.target_legendary==2
+        and o.target_found and o.target_unique_index and o.weapon_type==0 and (o.drawn or stowing) and o.mounted==false
         and not o.prone and not o.damage_action and not o.loading and not o.ending and not o.result and not o.wakeup
         and (o.health_ratio or 0)>0
 end
@@ -72,7 +73,7 @@ local function sweep_budget(o,thought,w,bit)
 end
 
 function P.chain_ready(o,h,route,recovery,opening)
-    local sweep=h=="cStrongSideSlash" and o.target_profile=="rey_dau" and o.quest_id==450
+    local sweep=h=="cStrongSideSlash" and o.target_profile=="rey_dau" and Attention.assigned(o)
     if sweep and (not pilot(o) or not o.gs_tracks or not o.gs_flags or o.hunter_motion_bank_id~=20
         or o.hunter_motion_id~=216 or not o.hunter_action_frame or route~="spirit") then return false end
     if not pilot(o) or not o.gs_tracks or not o.gs_flags or o.hunter_motion_bank_id~=20 then return true end
@@ -113,11 +114,46 @@ function P.chain_ready(o,h,route,recovery,opening)
     return true
 end
 
+-- Measure the equipped hunter in animation frames per second. The
+-- weapon-on flag may already be false halfway through a sheathe. Only
+-- contiguous motion on the same base clip is eligible. Never scale the
+-- roll, cut or counter windows with this rate.
+local function observe_sheathe(c,o,h,now)
+    o.sheathe_rate=nil
+    if not Attention.assigned(o) or o.weapon_type~=0 then
+        c.sheath_sample,c.sheathe_rate=nil,nil
+        return
+    end
+    o.sheathe_rate=c.sheathe_rate
+    local id,f=o.hunter_motion_id,o.hunter_action_frame
+    if o.hunter_motion_bank_id~=20 or not f or f<0 or o.damage_action or o.prone or o.mounted
+        or not (h=="cWpMoveOff" and id==3 or h=="cWpDodgeOff" and id==4) then
+        c.sheath_sample=nil
+        return
+    end
+    local s=c.sheath_sample
+    if not s or s.id~=id or now<=s.last or now-s.last>.19 or f<=s.frame then
+        c.sheath_sample={id=id,at=now,last=now,start=f,frame=f}
+        return
+    end
+    s.frame,s.last=f,now
+    if s.done or now-s.at<.2 then return end
+    local rate=(f-s.start)/(now-s.at)
+    if rate<56 or rate>92 then s.check=nil;return end
+    if s.check and abs(s.check-rate)<=3 and now-s.at>=.32 then
+        s.done=true
+        c.sheathe_rate=abs(rate-60)<3 and 60 or math.floor(rate+.5)
+        o.sheathe_rate=c.sheathe_rate
+    else s.check=rate end
+end
+
 function P.observe(c,o,h,now)
+    observe_sheathe(c,o,h,now)
     o.gs_plan,o.gs_route=nil,nil
     local last=c.blade_observation
     local f,id=o.hunter_action_frame,o.hunter_motion_id
-    if not pilot(o) or not f or not id or not h then c.blade_observation=nil;return end
+    if not pilot(o,Stow.clip(o,h))
+        or not f or not id or not h then c.blade_observation=nil;return end
     local sample={name=h,bank=o.hunter_motion_bank_id,clip=id,uid=o.target_unique_index,at=now,frame=f}
     if last and last.name==h and last.bank==sample.bank and last.clip==id and last.uid==sample.uid
         and now>last.at and now-last.at<.18 and f>=last.frame then
@@ -135,6 +171,8 @@ end
 local function frames(o,n)
     local clock=o.gs_clock or {}
     if n<=0 then return 0 end
+    local id,_,r=Stow.clip(o)
+    if id then return n*60/r end
     local scale=min(1.5,max(.88,60/max(1,clock.rate or 60)))
     -- A frozen strike may resume only after the incoming contact.
     return n*scale+((clock.frozen or 0)>=.047 and 6 or 0)
@@ -188,6 +226,14 @@ function P.shoulder(o,h)
             return
         end
         if b~=20 then return end
+        -- Focus can pivot 212 into 520/521 during the same charge.
+        -- db1b97: clip 521 had native tackle bit 27 through hook f14.
+        if h=="cCharge" and (id==520 or id==521) and o.focus_active and o.aim_type==3
+            and o.target_id==23 and not o.gs_sensor_error then
+            local bit=measured(o,"tackle")
+            if bit and bit.index==27 and bit.open then return 6,"charge",36 end
+            return
+        end
         -- In a8f64d, from 151.21 to 151.81, the camera corrected
         -- an active strong charge into clips 525 and 524. The native
         -- strong-tackle cancel remained open throughout the pivot.
@@ -198,6 +244,10 @@ function P.shoulder(o,h)
             return
         end
         if h=="cCharge" and id==212 then
+            local bit=measured(o,"tackle")
+            if bit and bit.index==27 and bit.open and not o.gs_sensor_error and f>=1 then
+                return 6,"charge",36
+            end
             if f>=8 then return 6,"charge",36 end
             return
         end
@@ -214,6 +264,14 @@ function P.shoulder(o,h)
     end
     local w=Defense.window(h,id,action)
     local bit=measured(o,action)
+    -- Training samples end on the first actionable frame. A held
+    -- charge can remain cancelable well past it (321 f56 in bd8ffa).
+    -- Only the matching live open bit can extend a known charge.
+    if kind=="charge" and w and f>=w[2] and bit and bit.open and not o.gs_sensor_error
+        and ((action=="strong_tackle" and bit.index==29 and (id==321 or id==322 or id==326 or id==327))
+            or (action=="tackle" and bit.index==27 and id==335)) then
+        return 6,"charge",tail
+    end
     if not w or f>w[3] or f<w[1] and not (bit and (bit.pre or bit.open)) then return end
     if bit and not bit.open and not bit.pre and f>w[1]+1.5 then return end
     start=max(kind=="roll_tackle" and 3 or 6,frames(o,w[2]-f+2))
@@ -232,12 +290,54 @@ local function valid_flags(o)
     return o.gs_flags and not o.gs_sensor_error and o.gs_tracks and o.gs_tracks.slot==0
 end
 
+-- A thrust pulls back before each lunge. Its apparent range can increase
+-- past 13 m between two real contacts. Check the axis and the command's
+-- target again rather than treating that movement as the end of the combo.
+function P.thrust_line(o)
+    if not pilot(o) or o.target_id~=23 or (o.distance or 99)>15.5
+        or (o.action_name or ""):match("([%w_]+)$")~="cStungun" or not o.action_frame
+        or not valid_flags(o) or o.body_attack_read_error then return end
+    local b,id,f=o.motion_bank_id,o.motion_id,o.action_frame
+    local wind=b==50 and (id==175 or id==176)
+    if not wind and not (b==2 and (id==78 or id==79) and f>=0 and f<=46) then return end
+    if (o.head_age or 1)>.18 or o.head_age<0 or (o.head_axis_along or -1)<0
+        or (o.head_axis_offset or 99)>2.65 or (o.head_facing_player_deg or 180)>40 then return end
+    -- A different target narrows the lane, it does not remove it.
+    -- f77f64 L6036 the companion held aggro but the player was only
+    -- 0.20 m off the thrust axis. A sprint spent the entire guard.
+    local player=o.rey_attention and o.rey_attention.player
+    if player==nil and (o.enemy_target_age or 1)<=.18 and o.enemy_target_age>=0 then
+        player=o.targeting_player
+    end
+    if player~=true and (o.head_axis_offset>1.20 or o.head_facing_player_deg>12) then return end
+    return wind and "windup" or "thrust"
+end
+
+-- Movement must not spend the last usable guard/roll on a sheathe.
+-- This is a constraint on a proposed sprint, never a reason by itself
+-- to stop attacking or to issue a blind guard.
+local function preserve(o,m)
+    if P.thrust_line(o) then return "thrust" end
+    if o.distance>12 or not m then return end
+    local hit=o.hit_forecast
+    if hit and hit.uid==o.target_unique_index and hit.source=="active" and hit.complete
+        and hit.at and hit.at==o.body_attack_at and hit.entry and hit.entry>=0 and hit.entry<=.45 then
+        return "contact"
+    end
+    if Attention.player(o)~=true or (o.head_facing_player_deg or 180)>46
+        or (o.head_age or 1)>.18 or (o.head_age or -1)<0 then return end
+    local left=Defense.contact(o,m)
+    if left and left>=0 and left<=26 then return "motion" end
+end
+
 function P.keep_drawn(o,h,intent)
-    if not pilot(o) or not valid_flags(o) or not intent or not intent.sprint
+    if not intent or not (intent.sprint or intent.exit_focus) or not pilot(o) or not valid_flags(o)
         or not h or h:find("^cDodge") or h:find("^cWp") then return end
     local m=(o.action_name or ""):match("([%w_]+)$")
     local bank,i,f=o.motion_bank_id,o.motion_id,o.action_frame
     if not f or not i or not o.distance then return end
+    local due=preserve(o,m)
+    if not intent.sprint and not due then return end
     local near=o.distance<32 and (m=="cBladeGlideFromGlide" or m=="cBladeGlideFromGlideToGround"
         or m=="cBladeGlideFromGroundToGround" or m=="cToBladeGlideFromGroundToGroundAttack")
     -- A returning pass can briefly leave the 32 m range while still
@@ -255,11 +355,19 @@ function P.keep_drawn(o,h,intent)
         and ((bank==50 and (i==179 or i==180)) or (bank==2 and (i==86 or i==87) and f<=118))
     local shock=o.storm and o.storm.source=="point" and o.storm.lead>=0 and o.storm.lead<.70
     local flight=o.rey_response=="wing_windup" or o.rey_response=="wing_entry"
-    if not (near or shot or shock or flight or returning or far_pass) then return end
+    if not (near or shot or shock or flight or returning or far_pass or due) then return end
     intent.sprint,intent.side_item,intent.item_mode=false,nil,nil
     if intent.action=="sprint" then intent.action="strafe" end
     o.gs_route="keep_drawn"
-    if far_pass and o.bearing_deg then
+    if due and not far_pass then
+        intent.exit_focus=nil
+        if o.offense then o.offense.keep_drawn=due end
+        if due=="thrust" and o.bearing_deg and not o.slinger_aim_active then
+            intent.face_step=true
+            intent.steer_degrees=max(-22,min(22,o.bearing_deg*.72))
+            intent.duration=min(intent.duration or .13,.13)
+        end
+    elseif far_pass and o.bearing_deg then
         intent.direction,intent.move_yaw,intent.duration="forward",o.bearing_deg,.128
         intent.steer_degrees=min(17,max(-17,o.bearing_deg*.60))
         intent.forward=nil
@@ -273,7 +381,7 @@ function P.keep_drawn(o,h,intent)
 end
 
 function P.decide(o,h,left,request,source)
-    if not pilot(o) or not valid_flags(o) or not h or not observed(o,h) or not left or left<0 or left>46 then return end
+    if not pilot(o,Stow.clip(o,h)) or not valid_flags(o) or not h or not observed(o,h) or not left or left<0 or left>46 then return end
     local id,f=o.hunter_motion_id,o.hunter_action_frame
     if not id or not f or not o.hunter_motion_bank_id then return end
     local roar=source=="roar"
@@ -408,7 +516,20 @@ function P.continue_block(o,h,move,now)
         end
     end
     local q=o.storm
-    if q and q.source=="point" and q.lead>=.02 and q.lead<=.42 then
+    local pulse_window=.42
+    -- The roll button can be queued well before the blade can move.
+    -- Compare an observed overlap against the remaining time *after*
+    -- that lock. A later RT press cannot take a buffered A back.
+    if q and q.source=="point" and (q.gap or 1)<-.18 and q.last
+        and o.quest_asset_id=="650002" and o.ground_uid==o.target_unique_index
+        and o.ground_events and not o.ground_sensor_error and o.just_guard_action
+        and (id==129 or id==131) and o.hunter_action_frame then
+        local w=Defense.window(h,id,"dodge")
+        if w and o.hunter_action_frame>=w[1] and o.hunter_action_frame<w[2] then
+            pulse_window=pulse_window+min(.31,(w[2]-o.hunter_action_frame)/60)
+        end
+    end
+    if q and q.source=="point" and q.lead>=.02 and q.lead<=pulse_window then
         return max(.34,q.last-now+.22),"pulse"
     end
     -- 8a0d50 L696: a frontal return pass entered the live forecast

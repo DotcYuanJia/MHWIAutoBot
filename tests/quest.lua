@@ -1,6 +1,6 @@
 -- Offline selection, native enum namespace and quest-condition checks. No game input.
 package.path="./?.lua;"..package.path
-local optional={asset_id="101000",title="小心缠蛙",category="optional",stage_symbol="ST101",
+local optional={asset_id="101000",title="Chatacabra",title_zh="小心缠蛙",title_ja="チャタカブラ",category="optional",stage_symbol="ST101",
     enemy_symbol="EM0152_00_0",role="NORMAL",legendary="NONE",story_target_id=0,objective="hunt"}
 local duplicate={asset_id="101001",title="重复任务"}
 local drill={asset_id="109005",title="英雄之证",category="optional",stage_symbol="ST401",
@@ -47,6 +47,8 @@ ValueType={new=function()return {m_value=32768,get_address=val(1)}end}
 package.loaded["orange.camp"]={}
 local Q=require("orange.quest")
 assert(Q.resolve().asset_id=="600100" and Q.resolve("无言的闪光").mission_id==450)
+assert(Q.resolve("a silent flash").title=="A Silent Flash" and Q.resolve("無言の閃耀").mission_id==450)
+assert(Q.resolve("Chatacabra").mission_id==76 and Q.resolve("チャタカブラ").mission_id==76)
 local g=assert(Q.resolve(" 小心缠蛙 "))
 assert(g.asset_id=="101000" and g.enemy_id==19 and g.enemy_fixed==33)
 assert(Q.resolve("MISSION_101000").mission_id==76 and Q.resolve(101000).mission_id==76)

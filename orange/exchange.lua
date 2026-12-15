@@ -1,3 +1,4 @@
+local ItemBusy=require("orange.policy.items").busy
 local Attention=require("orange.rey_target")
 -- Great Sword exchanges for the solo 450/EM0156 King run. Separates
 -- anticipation, real facing, input windows, and confirmed recovery.
@@ -13,7 +14,7 @@ local function direction(yaw)return dirs[sector(yaw)+1] end
 local function clamp(n,lo,hi)return math.min(hi,math.max(lo,n)) end
 local function angle(n)return (n+180)%360-180 end
 local function pilot(o)
-    return o.quest_id==450 and o.target_profile=="rey_dau" and o.target_id==23 and o.target_legendary==2
+    return Attention.assigned(o) and o.target_profile=="rey_dau" and o.target_id==23 and o.target_legendary==2
         and o.target_found and o.target_object_address and o.target_unique_index and o.weapon_type==0
         and o.rey_tempo and o.mounted==false and o.in_combat~=false and o.player_position
         and not (o.prone or o.damage_action or o.wakeup or o.loading or o.ending or o.result)
@@ -25,7 +26,7 @@ end
 local function clean(o)
     local q=o.hit_forecast
     return not (o.ground_escape or o.storm or o.ground_sensor_error or o.body_attack_read_error or o.rail_escape
-        or o.beam_risk and (o.beam_risk.gap or 0)<3 or o.rey_spark_frame or o.item_pending
+        or o.beam_risk and (o.beam_risk.gap or 0)<3 or o.rey_spark_frame or ItemBusy(o)
         or (o.body_attack_shapes or 0)>0 or (o.body_attack_distance or 99)<5 or switch(o)
         or q and q.uid==o.target_unique_index and (q.entry or q.eta or q.state=="intersecting"))
 end
@@ -34,6 +35,15 @@ local walking={cMove=true,cMoveStop=true,cIdle=true,cRun=true,cDash=true,cRunSto
     cWalk=true,cWalkStop=true,cAimIdle=true,cAimWalk=true,cAimWalkStop=true,cAttackToWalk=true,
     cAttackToWalkLater=true,cCloseMove=true,cGuardEnd=true,cDodgeToRun=true,cDodgeToDash=true}
 local drawing={cRun=true,cDash=true,cMove=true,cMoveStop=true,cIdle=true,cWalk=true,cRunStop=true,cDashStop=true}
+-- Clip 3/79 has an authored slow middle. Attack tempo (including
+-- enrage) does not describe this reaction. Estimate the remaining time
+-- from the current frame, not from the moment that we first noticed it.
+-- Conservative rates for 0..110, 110..210 and 210..330 respectively.
+function X.critical_left(f)
+    if type(f)~="number" or f<0 then return end
+    return 60*(math.max(0,110-f)/46+math.max(0,210-math.max(110,f))/33
+        +math.max(0,330-math.max(210,f))/52)
+end
 local function budget(o,m,recovery)
     local i,b,f=o.motion_id,o.motion_bank_id,o.action_frame
     local frames,stage=recovery,"recovery"
@@ -44,8 +54,15 @@ local function budget(o,m,recovery)
     elseif m=="cRoar" and b==4 and i==1 and f>=129 then frames,stage=282-f,"roar"
     elseif m=="cRoarShort" and b==4 and (i==63 or i==64) and f>=47 then frames,stage=178-f,"roar"
     elseif m=="cRoarFly" and b==4 and i==101 and f>=98 then frames,stage=270-f,"roar"
-    elseif m=="cDamageCriticalHit" and b==3 and i==79 then frames,stage=330-f,"stagger"
-    elseif m=="cDamageMax" and b==3 and i>=6 and i<=10 then frames,stage=206-f,"stagger"
+    elseif m=="cDamageCriticalHit" and b==3 and i==79 then
+        return X.critical_left(f),"stagger"
+    elseif m=="cDamageMax" and b==3 and i>=6 and i<=11 then frames,stage=200-f,"stagger"
+    elseif m=="cDamageMin" and b==3 and (i==1 or i==2) then frames,stage=144-f,"stagger"
+    elseif m=="cTailSlam" and b==2 and (i==256 or i==257) and f>=128 then
+        -- A cleared pulse can free the blade before the older f154
+        -- recovery marker. The remaining tail animation is short even
+        -- if no further current is near the player.
+        frames,stage=math.min(269-f,frames or 269-f),"tail_end"
     elseif m=="cTailSwing" and b==2 and (i==187 or i==188) and f>=235 then
         -- The second physical arc ends at 225 and the clip at 361.
         frames,stage=350-f,"tail_end"
@@ -181,6 +198,7 @@ function X.observe(c,o,t,m,h,recovery)
     if not pilot(o) or not m or not h or m:find("Sleep",1,true)
         or (o.distance or 99)>32 or c.wake.run or h:find("^cBattleRide") then c.pivot=nil;return end
     local f,stage=budget(o,m,recovery)
+    if stage=="stagger" and Evidence.changing(o.enemy_intent) then f=0 end
     if c.topple and (m=="cDamageDown" or m=="cDamageTrapIvy" or m=="cToDamageFallDown") and recovery then
         f,stage=recovery,"topple"
     end
@@ -397,10 +415,52 @@ end
 function X.before_attack(c,o,t,h)
     local x=o.exchange
     if not x then return end
+    -- The weak-point flag lingers past f330. The next ordinary cut
+    -- needs more than a second to recover. Face the next action first.
+    if o.quest_asset_id=="650002" and x.stage=="stagger" and x.move=="cDamageCriticalHit"
+        and o.motion_bank_id==3 and o.motion_id==79 and (x.frames or 999)<=13
+        and o.drawn and walking[h] and o.move_action_enabled and not x.link then
+        x.block="critical_exit"
+        return "read the next move at the end of the wound stagger"
+    end
+    -- 7ae5c2: even Y at f1 of the short roar left 248 at f154
+    -- when the returning wing connected. Its roll unlock is f167.
+    if o.quest_asset_id=="650002" and x.move=="cRoarShort" and o.motion_bank_id==4
+        and (o.motion_id==63 or o.motion_id==64) and not o.weak_damage_action
+        and (h=="cStrongVerticalSlash" or x.link=="spirit"
+             or h=="cTackle" and Plan.chain(o,h)=="spirit") then
+        x.block="short_roar_spirit"
+        return "leave true charge cancel free after short roar"
+    end
+    -- A primary tap from a precision guard is a slow 335 charge. If the
+    -- physical move is already ending, retain the next live defense
+    -- instead of spending the whole next wind-up on that transition.
+    if o.quest_asset_id=="650002" and precise[h] and precise[h]==o.hunter_motion_id
+        and o.hunter_motion_bank_id==20 and not o.weak_damage_action and not x.frames then
+        local e=o.enemy_intent
+        if e and (e.end_trigger or e.end_requested or e.change_requested or e.next_name) then
+            x.block="counter_at_transition"
+            return "keep guard exit free at a confirmed action change"
+        end
+        if x.move=="cTurningBite" and o.motion_bank_id==2 and (o.motion_id==128 or o.motion_id==129)
+            and o.action_frame and (o.distance or 99)<11 and o.rey_tempo then
+            -- 335 ends near f62. The next roll actually starts at 213
+            -- f54, not its f39 pre-input. Leave six frames for delivery.
+            -- Compare with the short burst's nominal wind-up at the
+            -- current enemy rate. This does not issue a predictive guard.
+            local rate=math.max(55,math.min(90,o.rey_tempo.rate or 63))
+            local available=(math.max(0,100-o.action_frame)+119)*60/rate
+            local needed=Windows.cCharge[335].tackle[2]+Windows.cVerticalSlash[213].dodge[2]+6
+            if available<needed then
+                x.block,x.cancel_room="late_bite_counter",available-needed
+                return "keep the next cancel after a late bite guard"
+            end
+        end
+    end
     -- The initial sunbathing-exit tree ended at f280..286 when not
     -- interrupted. In a8f64d, f173 Y led to f151 of 248 with only 13.7
     -- roar frames left: the f167 roll never activated.
-    if c.config and c.config.input_backend=="gamepad" and o.quest_id==450
+    if c.config and c.config.input_backend=="gamepad" and Attention.assigned(o)
         and o.target_id==23 and o.target_legendary==2 and o.in_combat and o.drawn
         and (o.hit_count or 99)<6 and not o.weak_damage_action
         and (h=="cStrongVerticalSlash" or x.link=="spirit" or h=="cTackle" and Plan.chain(o,h)=="spirit")
@@ -479,6 +539,13 @@ end
 -- more than one full input interval and roll startup remain. Unlike a
 -- sleeping timer, any invalid sample, new attack or overlap wins.
 local function moving_pass(c,o,t,h,move,q,roll)
+    -- The closest part can be a different slot than the approaching
+    -- wing. A confirmed, unlocked focus-strike exit can wait for it.
+    local pierce=h=="cPenetrateSlashHighHit" and o.hunter_motion_id==534
+        and o.hunter_motion_bank_id==20 and (o.hunter_action_frame or 0)>=52
+        and roll and roll.open and q and q.complete and q.flank
+        and (q.entry or 0)>.2 and (q.eta or 0)>.19 and (q.danger_gap or 0)>6.5
+        and (q.gap or 0)>4 and (o.body_attack_distance or 0)>4
     if not c.config or c.config.input_backend~="gamepad" or not pilot(o)
         or not o.rey_tempo.serial or o.motion_bank_id~=2 or not o.action_frame
         or not (move=="cToBladeGlideFromGroundToGroundAttack" or move=="cBladeGlideFromGlide"
@@ -488,16 +555,16 @@ local function moving_pass(c,o,t,h,move,q,roll)
             or q.danger_set==7 and q.total==24 and (o.motion_id==167 or o.motion_id==27))
         or q.tracks~=q.total or o.body_attack_set~=q.danger_set or q.overlap~=false
         or not q.age or q.age<0 or q.age>.046 or (q.entry or 0)<.17 or (q.eta or 0)<.16
-        or (q.gap or 0)<4.9 or (q.danger_gap or 0)<5.1 or (o.body_attack_distance or 0)<5.25
+        or not pierce and ((q.gap or 0)<4.9 or (q.danger_gap or 0)<5.1 or (o.body_attack_distance or 0)<5.25)
         or (q.closing_speed or 0)<15 or (o.stamina_ratio or 0)<.32
         or (o.guard_active or o.ground_escape or o.ground_events or o.rail_escape or o.storm
-            or o.beam_risk or o.damage_action or o.rey_spark_frame or o.item_pending or o.gs_sensor_error
+            or o.beam_risk or o.damage_action or o.rey_spark_frame or ItemBusy(o) or o.gs_sensor_error
             or o.body_attack_read_error or o.ground_sensor_error or switch(o)) then return end
     local running=o.drawn==false and o.move_action_enabled and
         (h=="cDash" or h=="cDashTurn" or h=="cRun" or h=="cRunTurn")
     local exit=o.drawn==true and roll and roll.open and o.hunter_motion_bank_id==20
         and (h=="cAttackToWalk" or h=="cAttackToWalkLater") and (o.hunter_action_frame or 0)>18
-    if not (running or exit) then return end
+    if not (running or exit or pierce) then return end
     local last=c.glide_wait
     if last and last.uid==q.uid and last.serial==o.rey_tempo.serial and last.owner==o.target_object_address then
         if t<last.at or t-last.at>=.115 or not last.live or last.set~=q.danger_set then return end
@@ -518,6 +585,53 @@ function X.wait_roll(c,o,t,h,move,q)
     local roll=Plan.measured(o,"dodge")
     local mobile=o.move_action_enabled or roll and roll.open and o.cancel_pre_dodge
     if x and moving_pass(c,o,t,h,move,q,roll) then return true end
+    local roll_exit=o.hunter_motion_bank_id==20 and Plan.roll(h,o.hunter_motion_id)
+        and (o.hunter_action_frame or 0)>=42 and roll and roll.index==3 and (roll.open or roll.pre)
+    -- A second roll at the end of a pass can carry a safe hunter back
+    -- across the discharge trail. Keep the first exit for one sample
+    -- while the complete set of tracked volumes is moving behind us.
+    if x and roll_exit and mobile and q and q.source=="active" and pilot(o)
+        and q.uid==o.target_unique_index and q.at==o.body_attack_at and q.at and t>=q.at and t-q.at<.06
+        and o.motion_bank_id==2 and ((o.motion_id==151 and q.request==0) or (o.motion_id==152 and q.request==7))
+        and (move=="cToBladeGlideFromGroundToGroundAttack" or move=="cBladeGlideFromGlideToGround"
+            or move=="cBladeGlideToGround") and (o.action_frame or 0)>14
+        and q.request==q.danger_set and q.request==o.body_attack_set and q.pairs==0
+        and q.total==o.body_attack_shapes and q.tracks==q.total and (q.total or 0)>0
+        and q.motion and not q.motion.weak and (q.motion.error or 1)<.5 and (q.horizon or 0)>.20
+        and (q.gap or 0)>3.8 and (o.body_attack_distance or 0)>3.8
+        and math.abs(o.facing_bearing_deg or 0)>115 and math.abs(q.angle or 0)>95
+        and not (q.entry or q.eta or q.overlap or o.storm or o.ground_escape or o.rey_spark_frame
+             or o.beam_risk or o.body_attack_read_error or o.ground_sensor_error or switch(o)) then
+        x.delay="past_wing"
+        return true
+    end
+    -- A joint preview starts when a collider can turn on, often well
+    -- before it reaches the hunter. In db1b97 both invulnerability
+    -- timers expired before the horn discharge and incoming wing.
+    -- Defer one sample only, and never defer an active collision.
+    if x and q and q.source=="joints" and q.uid==o.target_unique_index
+        and c.config and c.config.input_backend=="gamepad" and pilot(o) and mobile
+        and o.motion_bank_id==2 and o.rey_tempo.serial and o.drawn and o.gs_flags
+        and not (o.storm or o.ground_escape or o.rey_spark_frame or o.beam_risk or o.guard_active
+            or o.body_attack_read_error or o.ground_sensor_error or o.rail_escape or q.overlap)
+        and (o.body_attack_shapes or 0)==0 and (q.age or 1)<.05 and (q.start or 0)>=.124
+        and q.tracks==q.total and (q.total or 0)>0 and q.danger_set==q.request then
+        local thrust=move=="cStungun" and (o.motion_id==78 or o.motion_id==79)
+            and q.request==1 and (q.gap or 0)>3 and (q.stay or 0)>.36
+            and not q.entry and not q.eta and (walking[h] or h=="cStrongVerticalSlash"
+                and o.hunter_motion_id==237 and (o.hunter_action_frame or 0)>=70)
+        local wing=(move=="cBladeSwing" or move=="cBladeSwingFly" or move=="cBladeSwingFromGlide")
+            and (o.motion_id==95 or o.motion_id==98) and (o.action_frame or 99)<6 and walking[h]
+            and q.request==5 and (q.gap or 0)>9 and (q.entry or 0)>=.14 and (q.eta or 0)>=.14
+            and q.roll and q.roll.clear==false
+        local old=c.deferred_roll
+        if (thrust or wing) and not (old and old.serial==o.rey_tempo.serial and old.set==q.request
+            and t>=old.at and t-old.at<.55) then
+            c.deferred_roll={at=t,serial=o.rey_tempo.serial,set=q.request}
+            x.delay=thrust and "thrust_release" or "wing_activation"
+            return true
+        end
+    end
     -- a8f64d L1632 / L1744. The very first set-0 projection of the
     -- glide was still 6.9 / 11.6 m away. Pressing A immediately used
     -- the whole evade before motion 26 / 27 reached the player. Re-read
@@ -525,7 +639,7 @@ function X.wait_roll(c,o,t,h,move,q)
     if x and q and c.config and c.config.input_backend=="gamepad" and pilot(o)
         and o.drawn==false and o.move_action_enabled and (o.stamina_ratio or 0)>.35
         and not (o.ground_events or o.storm or o.ground_escape or o.rey_spark_frame or o.rail_escape
-            or o.beam_risk or o.guard_active or o.item_pending or o.body_attack_read_error
+            or o.beam_risk or o.guard_active or ItemBusy(o) or o.body_attack_read_error
             or o.ground_sensor_error or switch(o))
         and o.motion_bank_id==2 and o.action_frame and o.rey_tempo.serial
         and q.uid==o.target_unique_index and q.danger_set==0 and q.total==23 and q.flank
@@ -555,10 +669,14 @@ function X.wait_roll(c,o,t,h,move,q)
     -- dodge. A missed reading, a near pass, or a new field ends it.
     if x and q and q.uid==o.target_unique_index and q.source=="active" and q.complete and q.danger_set==2
         and q.tracks==q.total and (q.total or 0)>0 and not q.eta and not q.entry and not q.overlap
-        and (q.lower or 0)>.53 and (q.gap or 0)>2.75 and (o.body_attack_distance or 0)>2.75
+        and (q.lower or 0)>.53 and ((q.gap or 0)>2.75 and (o.body_attack_distance or 0)>2.75
+            or q.motion and not q.motion.weak and (q.motion.error or 1)<.4
+                and (q.lower or 0)>.75 and (q.stay or 0)>.75 and (q.continue or 0)>.75
+                and (q.gap or 0)>.95 and (o.body_attack_distance or 0)>1.1)
         and o.motion_bank_id==2 and (o.motion_id==86 or o.motion_id==87)
         and move and move:match("Slash[LR]%a*Double") and o.action_frame and o.action_frame<83
-        and walking[h] and (o.move_action_enabled or roll and roll.open)
+        and (walking[h] or roll_exit and q.motion and not q.motion.weak and (q.motion.error or 1)<.5)
+        and (o.move_action_enabled or roll and roll.open)
         and not (o.ground_events or o.storm or o.rey_spark_frame or switch(o) or o.damage_action or o.guard_active) then
         x.delay="outside_sweep"
         return true
@@ -579,6 +697,30 @@ function X.wait_roll(c,o,t,h,move,q)
     c.deferred_roll={at=t,serial=serial,set=q.danger_set}
     x.delay=tail and "tail_joint" or "swept_body"
     return true
+end
+
+-- Dense passes may exceed the eight-way solver budget. Do not carry
+-- the side-step from the windup into a roll that follows the blade.
+-- Use only the near head-on corridor, never override a solved route.
+function X.cross_pass(o,t,m,q)
+    if not q or not q.route_limited or q.roll or q.source~="active" or q.state~="intercept"
+        or q.uid~=o.target_unique_index or not o.exchange or not pilot(o) or not o.move_action_enabled
+        or q.request~=q.danger_set or q.request~=o.body_attack_set or (q.request~=0 and q.request~=7)
+        or o.motion_bank_id~=2 or (o.motion_id~=26 and o.motion_id~=27)
+        or not (m=="cToBladeGlideFromGroundAttack" or m=="cToBladeGlideFromGroundToGroundAttack"
+            or m=="cBladeGlideFromGlide" or m=="cBladeGlideFromGlideToGround")
+        or q.overlap or not q.eta or q.eta<.045 or q.eta>.19 or (q.entry or 1)>.20
+        or not q.at or t<q.at or t-q.at>.065 or q.flank or (q.closing_speed or 0)<25
+        or not q.angle or not q.impact_angle or not o.bearing_deg or not o.facing_bearing_deg
+        or math.abs(o.head_axis_signed or 99)>2.2 or (o.head_age or 1)>.16
+        or o.ground_escape or o.storm or o.rail_escape or o.beam_risk or not o.target_position
+        or o.body_attack_read_error or o.ground_sensor_error then return end
+    local correction=angle(q.impact_angle-o.facing_bearing_deg)
+    if math.abs(correction)>42 or math.abs(angle(q.angle-o.facing_bearing_deg))>38 then return end
+    local yaw=o.bearing_deg+correction*.5
+    if not Ground.pass_exit(o,t,sector(yaw)) then return end
+    o.exchange.pass_roll={yaw=yaw,eta=q.eta,request=q.request}
+    return direction(yaw)
 end
 
 function X.distant(o,move)
@@ -753,6 +895,7 @@ local function find_point(c,o,h,t)
 end
 
 function X.redirect(c,o,t,h,m,strike)
+    if o.horn_window and o.horn_window.claim then c.pivot=nil;return end
     local x=o.exchange
     if not x or not strike or strike.reachable or not walking[h] or o.move_action_enabled~=true or not clean(o)
         or c.charge_until or c.offset_cast or c.tackle_setup or (o.distance or 99)>19 or o.ground_events

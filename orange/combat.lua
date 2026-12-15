@@ -6,6 +6,8 @@ local Flow=require("orange.policy.flow")
 local Resolve=require("orange.policy.resolve")
 local Interrupt=require("orange.policy.interrupt")
 local Offense=require("orange.policy.offense")
+local Initiative=require("orange.policy.initiative")
+local Travel=require("orange.policy.travel")
 local Items=require("orange.policy.items")
 local Contact=require("orange.policy.contact")
 local Mount=require("orange.policy.mount")
@@ -16,7 +18,6 @@ local Wake=require("orange.wakeup")
 local Lifecycle=require("orange.action_lifecycle")
 local Edge=require("orange.sharpness")
 local Finishers=require("orange.finishers")
-local RideSupply=require("orange.ride_supply")
 local Rules=require("orange.policy.rules")
 local number=Rules.number
 
@@ -26,7 +27,6 @@ Combat.reserve_item=Items.reserve_item
 Combat.use=Items.use
 Combat.item_dispatched=Items.item_dispatched
 Combat.item_rejected=Items.item_rejected
-Combat.buff_item=Items.buff_item
 Combat.heal_item=Items.heal_item
 Combat.add_side_item=Items.add_side_item
 Combat.body_threat=Contact.body_threat
@@ -44,13 +44,15 @@ Combat.defend=require("orange.policy.defense")
 local stages={
     {"observe",require("orange.policy.observe").read},
     {"monster_ride",require("orange.policy.monster_ride").step},
+    {"transit",Travel.route},
     {"recovery",Interrupt.recovery},
     {"opening",require("orange.policy.opening").read},
+    {"initiative",Initiative.plan},
     {"threat",Interrupt.threat},
     {"opener",Interrupt.openers},
     {"follow",Offense.follow},
     {"sequence",Sequence.step},
-    {"travel",require("orange.policy.travel").step},
+    {"travel",Travel.ground},
     {"approach",require("orange.policy.approach").step},
     {"strike",Offense.strike},
 }
@@ -86,11 +88,17 @@ end
 
 
 function Combat:invalidate()
-    RideSupply.reset(self)
-    self.powder_after_edge=nil
+    self.rise_probe,self.ride_arrival=nil,nil
+    self.horn_next,self.roll_probe,self.roll_heading,self.pass_sample=nil,nil,nil,nil
+    self.intent_votes,self.intent_last,self.instinct_run,self.instinct_route=nil,nil,nil,nil
+    self.instinct_seen,self.instinct_roll,self.instinct_wait=nil,nil,nil
+    self.cut_check=nil
     self.rear_line,self.rear_after,self.rear_cut=nil,nil,nil
     self.burst_turn=nil
     self.sky=nil
+    self.combat_return,self.escape_ride_after,self.retreat_at=nil,nil,nil
+    self.narrow_sample=nil
+    self.sheath_sample,self.sheathe_rate=nil,nil
     self.on_monster=nil
     self.foothold=nil
     self.reach_sample,self.closing_path,self.next_close_roll=nil,nil,nil
@@ -107,7 +115,7 @@ function Combat:invalidate()
     self.horn_step,self.horn_turn,self.clear_edge=nil,nil,nil
     self.wing_plan,self.wing_ready,self.return_step,self.aimed_guard=nil,nil,nil,nil
     self.return_pivot=nil
-    self.offset_probe,self.sharpening,self.sharpen_select=nil,nil,nil
+    self.offset_probe,self.sharpening,self.radial_queue=nil,nil,nil
     self.burst_sent,self.burst_guard,self.beam_guard=nil,nil,nil
     self.spark_course,self.ground_guard,self.ground_input=nil,nil,nil
     self.hunter_move,self.last_move,self.enemy_motion,self.frame=nil,nil,nil,nil
@@ -133,10 +141,12 @@ end
 function Combat:step(obs,now)
     if type(obs)~="table" or not number(now) then return nil,"invalid sample" end
     obs.duel,obs.blade_track,obs.face_step,obs.offset_timing,obs.guard_renew=nil,nil,nil,nil,nil
-    obs.horn_line,obs.queued_guard,obs.air_rail,obs.front_read=nil,nil,nil,nil
+    obs.horn_line,obs.queued_guard,obs.air_rail,obs.front_read,obs.horn_window=nil,nil,nil,nil,nil
     obs.wing_plan,obs.wing_trail,obs.wing_prep,obs.wing_carry=nil,nil,nil,nil
     obs.approach_cost,obs.jab_recovery=nil,nil
-    obs.rear_attack=nil
+    obs.rear_attack,obs.offset_plan=nil,nil
+    obs.hunt_mode,obs.offense,obs.interaction=nil,nil,nil
+    obs.clearance,obs.remote_current=nil,nil
     -- Handles can change even when a quest reuses a numeric enemy ID.
     -- Preserve the pouch and item receipts across an encounter boundary.
     local replaced=self.last_uid and (self.last_uid~=obs.target_unique_index or
@@ -147,24 +157,17 @@ function Combat:step(obs,now)
         self.rescue,self.rescue_attempted,self.ride_point,self.ride_recovery=nil,nil,nil,nil
     end
     self.sample_time=now
-    if obs.mounted==false then self.orbit=nil end
+    if obs.mounted==false then self.orbit,self.hover,self.ride_arrival=nil,nil,nil end
     self.last_uid,self.last_owner=obs.target_unique_index,obs.target_object_address
     Lifecycle.observe(self,obs,now)
     Finishers.observe(self,obs,now)
     Edge.observe(self,obs,now)
-    -- Both powder requests in the same tick as the whetstone receipt
-    -- timed out in be0595. Leave that animation on the automatic route.
-    if obs.sharpening and obs.sharpening.state=="confirmed" and RideSupply.pilot(self,obs) then
-        self.reserve_edge=math.max(self.reserve_edge or 0,now+.84)
-        -- 32add4: sharpness already read full at 1.7 s. A powder
-        -- request at +0.9 s still failed. Use spare time for selection.
-        self.powder_after_edge=now+2.65
-    end
     local ctx={}
     local intent,detail,stage=Flow.run(stages,self,obs,now,ctx)
     local proposed=intent and intent.action
     if stage~="monster_ride" then intent,detail=Resolve.step(self,obs,now,intent,detail) end
     obs.decision_stage=ctx.response or stage
+    Initiative.record(self,obs,now,ctx,intent)
     if proposed~=(intent and intent.action) then
         obs.decision_change={from=proposed or "hold",to=intent and intent.action or "hold"}
     else

@@ -11,7 +11,7 @@ local slash_chain,charging,finishing_swing=Hunter.slash_chain,Hunter.charging,Hu
 local gs_window,input_ready,offset_neutral=Hunter.gs_window,Hunter.input_ready,Hunter.offset_neutral
 local guard_delay=Hunter.guard_delay
 local Items=require("orange.policy.items")
-local buff_ready_actions=Items.buff_ready_actions
+local mobile_actions=Items.mobile_actions
 local M={}
 
 function M:cancel_swing(obs, now, hunter)
@@ -79,7 +79,7 @@ function M:prepare_move(obs, now, preparation, plan)
         self.guard_until = now + .42
         return self:emit(now,.1,"guard","brace before contact motion",{duration=.48})
     end
-    if not (offset_neutral[hunter] or buff_ready_actions[hunter] or hunter=="cDashStop"
+    if not (offset_neutral[hunter] or mobile_actions[hunter] or hunter=="cDashStop"
         or hunter=="cAttackToWalk" or hunter=="cAttackToWalkLater" or slash_chain[hunter]) then return end
     -- A quiet interval may permit a single advancing cut, but cannot cover
     -- the full strong-to-true chain. Reserve that chain for a real opening.

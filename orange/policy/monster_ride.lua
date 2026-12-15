@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- mounted describes the Seikret. While clinging to a monster it is false.
 -- Match the hunter action, including the weapon attack and airborne exit
 -- in other motion banks. Do not feed those frames to ground navigation.
@@ -17,7 +18,7 @@ function M.step(c,o,t,ctx)
         c.on_monster=true
         return c:emit(t,.18,"release","neutral on monster mount")
     end
-    if not (o.quest_id==450 and o.weapon_type==0 and o.target_profile=="rey_dau"
+    if not (ReyTarget.assigned(o) and o.weapon_type==0 and o.target_profile=="rey_dau"
         and o.mounted==false and o.target_found and o.playing and (o.target_hp or 0)>0)
         or o.loading or o.ending or o.failed or o.hunter_motion_bank_id~=16
         or t<c.next_input then return nil,"monster ride transition" end

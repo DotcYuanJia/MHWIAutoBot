@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- The base camp supplied by the chosen quest is the default. A Silent Flash has a measured shortcut: its BossZakoLayout
 -- sets EM0156_00_0/KING in area 17. The two positions below were sampled at
 -- the first hunt observation of runs/20261211-235205-b38f9a.jsonl.
@@ -44,7 +45,7 @@ end
 
 local function choose(quest, base, goal)
     local id, stage = quest:call("get_MissionId"), quest:call("getStage")
-    if not goal or goal.asset_id ~= "600100" or id ~= goal.mission_id or goal.stage_symbol ~= "ST101" or stage ~= goal.stage_id then
+    if not goal or not ReyTarget.event(goal.asset_id) or goal.asset_id=="650002" and goal.area~=17 or id ~= goal.mission_id or goal.stage_symbol ~= "ST101" or stage ~= goal.stage_id then
         return base, "Base camp: no measured spawn for this quest"
     end
     local areas = quest:call("getTargetEmSetAreaNo")

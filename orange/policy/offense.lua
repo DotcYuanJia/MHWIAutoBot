@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- Legal follow-ups, wound attacks and primary Great Sword strikes.
 local GSPlan=require("orange.gs_planner")
 local Lifecycle=require("orange.action_lifecycle")
@@ -21,6 +22,10 @@ function M.follow(self,obs,now,ctx)
     local special,why_special=Duel.critical(self,obs,now,hunter_move,move)
     if why_special then return special,why_special end
     special,why_special=Finishers.step(self,obs,now,hunter_move,move,strike,recovery_frames)
+    if why_special and not special then
+        local turn,note=Duel.pierce_line(self,obs,now,hunter_move,move)
+        if note then return turn,note end
+    end
     if why_special then return special,why_special end
     special,why_special=Duel.depart(self,obs,now,hunter_move,move)
     if why_special then return special,why_special end
@@ -56,7 +61,7 @@ function M.strike(self,obs,now,ctx)
         -- On this keyboard Alt toggled cAimIdle even with melee_aim_option=0.
         -- Never send Alt with repeated swings. Verify the resulting hunter state.
         local focused = self.melee_focus
-        local pilot = obs.target_profile=="rey_dau" and obs.quest_id==450
+        local pilot = obs.target_profile=="rey_dau" and ReyTarget.assigned(obs)
         if obs.target_profile=="rey_dau" and obs.hunter_motion_bank_id==20 and obs.hunter_action_frame then
             local id=obs.hunter_motion_id
             -- The is-weapon-on flag lags cWpMoveOff. In f06b5a at
@@ -132,6 +137,20 @@ function M.strike(self,obs,now,ctx)
                 (not native and (now - self.hunter_since < 0.30 or obs.hunter_motion_id == 302))
             if waiting or now < self.next_chain or self.chain_attempts >= 2 then
                 return nil, "great sword swing in progress"
+            end
+            -- A new wound can appear one sample after the strong pre-bit.
+            -- Re-read before committing Y, without moving the real release.
+            if pilot and self.config.input_backend=="gamepad" and route=="strong"
+                and hunter_move=="cVerticalSlash" and obs.hunter_motion_bank_id==20
+                and obs.hunter_motion_id==213 and (obs.hunter_action_frame or 99)<41
+                and self.chain_attempts==0 and self.cut_check~=self.hunter_since
+                and obs.focus_active and obs.aim_type==3 and (obs.last_hit_age or 99)>.35
+                and not exposed and (obs.aim_distance or 99)<=5.5 then
+                local bit=GSPlan.measured(obs,"focus_strike")
+                if bit and bit.index==54 and bit.pre and not bit.open then
+                    self.cut_check=self.hunter_since
+                    return nil,"read fresh wound before buffering strong charge"
+                end
             end
             self.chain_attempts, self.next_chain = self.chain_attempts + 1, now + 0.55
         elseif obs.move_action_enabled == false and hunter_move and

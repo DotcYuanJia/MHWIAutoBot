@@ -94,12 +94,30 @@ assert(accepted.phase=="rewards" and accepted.result_info.clear_time_ms==2338700
 active,result,observation.result=false,false,false
 local paused=runtime.tick(18,false,{session="repeat"})
 assert(paused.phase=="complete" and not paused.intent,"confirmed return needs no foreground input")
+-- In 8fa389 L17465 the page closed on the very first loading sample.
+-- No player object or separate box acknowledgement is needed.
+for k,enabled in ipairs({true,false}) do
+    local sid="loading-close-"..k
+    active,result,verified=true,false,false
+    observation.loading,observation.player_ready=false,true
+    observation.result,observation.playing,observation.success=false,true,false
+    assert(tick(18.1,sid).phase=="hunt")
+    result,observation.result,observation.playing=true,true,false
+    tick(18.2,sid)
+    assert(tick(18.99,sid).phase=="rewards")
+    active,result,observation.result=true,false,false
+    observation.loading,observation.player_ready,observation.quest_id=true,false,nil
+    local done=runtime.tick(20.1,enabled,{session=sid})
+    assert(done.phase=="complete" and done.outcome=="success" and not done.intent)
+    observation.quest_id,observation.player_ready,observation.loading=450,true,false
+end
+verified=true
 gui,sdk.find_type_definition=old_gui,old_find
 
 -- A pending consumption receipt never owns the physical input stream.
 active, result = true, false
 observation.playing, observation.success, observation.result = true, false, false
-observation.inventory, observation.buffs = {demon_powder=2}, {powder=0}
+observation.inventory, observation.buffs = {dust_of_life=2}, {powder=0}
 observation.player_position = {x=0,z=0}
 local current, calls, sent, rejected, available = nil, 0, 0, 0, true
 package.loaded["orange.combat"].new = function() return {
@@ -109,10 +127,10 @@ package.loaded["orange.combat"].new = function() return {
 } end
 package.loaded["orange.items"].quick_use = function(name)
     calls=calls+1
-    assert(name=="demon_powder")
+    assert(name=="dust_of_life")
     return available, "test shortcut"
 end
-current={action="strafe",sprint=true,direction="left",side_item="demon_powder",duration=.38}
+current={action="strafe",sprint=true,direction="left",side_item="dust_of_life",duration=.38}
 local moving = tick(20,"side")
 assert(moving.intent==current and moving.item_request.accepted and sent==1)
 assert(tick(20.06,"side").intent==current and calls==1 and observation.item_pending)
@@ -120,15 +138,15 @@ current={action="attack"}
 assert(tick(20.12,"side").intent==current)
 current={action="dodge",direction="right"}
 assert(tick(20.18,"side").intent==current)
-observation.inventory.demon_powder=1
+observation.inventory.dust_of_life=1
 observation.player_position={x=3,z=4}
 local receipt=tick(20.24,"side")
 assert(receipt.last_item.verified and receipt.last_item.distance_m==5 and receipt.intent==current)
 available=false
-current={action="approach",sprint=true,side_item="demon_powder"}
+current={action="approach",sprint=true,side_item="dust_of_life"}
 local refused=tick(20.3,"side")
 assert(not refused.item_request.accepted and refused.intent==current and rejected==1)
-current={action="attack",side_item="demon_powder"}
+current={action="attack",side_item="dust_of_life"}
 assert(not tick(20.36,"side").item_request and calls==2)
 assert(runtime.tick(21,true,{session="inspect",operation="check",quest="600100"}).phase=="complete")
 assert(runtime.tick(22,true,{session="bad",operation="hunt",quest="bogus"}).phase=="blocked")
@@ -141,21 +159,11 @@ assert(runtime.tick(26,true,{session="late",operation="hunt",quest="600100",resu
 active, observation.playing, observation.quest_id = true, true, 450
 observation.distance,observation.max_health,observation.in_combat,observation.drawn=135,100,false,false
 observation.inventory={well_done_steak=5}
-local selected = 1
-package.loaded["orange.items"].cursor = function() return selected,8,true end
+package.loaded["orange.items"].cursor=function()error("never use the item bar for meals")end
 current={action="use_item",item="well_done_steak"}
-local cursor=tick(30,"meal")
-assert(cursor.intent.action=="next_item" and cursor.obs.selected_item_id==1
-    and cursor.obs.wanted_item_id==8 and cursor.obs.selected_item_usable==true)
-selected=8
-assert(not tick(30.3,"meal").intent)
-assert(tick(30.45,"meal").intent.action=="use_selected")
-observation.max_health=150
-current={action="mount"}
-assert(tick(31,"meal").last_item.verified)
-selected,observation.max_health=1,100
-current={action="use_item",item="well_done_steak"}
-assert(tick(35,"abandon").intent.action=="next_item")
+local no_meal=tick(30,"meal")
+assert(not no_meal.intent and not no_meal.item_request)
+assert(not tick(35,"abandon").intent)
 observation.in_combat,observation.distance=true,6
 current={action="dodge"}
 assert(tick(35.05,"abandon").intent.action=="dodge")
@@ -172,14 +180,17 @@ active,result,observation.result,observation.success=false,false,false,false
 assert(tick(430,"abandon").phase=="complete")
 print("runtime engagement, short observation loss, loot and settlement passed")
 
--- Placement uses the actual item bar. A GUI request for a barrel in 8c726e
--- produced neither a consumed stack nor a new UID.
+-- Placement still requires a fresh stable target and stock feedback.
 local api=package.loaded["orange.items"]
 local bars=package.loaded["orange.barrels"]
 local usable,can_place=true,true
-local choice,wanted=1,196
-api.cursor=function(n)assert(n=="mega_barrel_bomb");return choice,wanted,usable end
-api.quick_use=function()error("Barrel bypassed the selection checks")end
+local barrel_calls=0
+api.cursor=function()error("gameplay must never cycle the item bar")end
+api.quick_use=function(name)
+    assert(name=="mega_barrel_bomb")
+    barrel_calls=barrel_calls+1
+    return usable,"barrel",{route="native_gui_item_request"}
+end
 bars.sample=function(o)
     o.barrel_can_place,o.barrel_owned_count,o.barrel_entities=can_place,0,{}
 end
@@ -200,22 +211,18 @@ local function placement(s,now)
     return req,tick(now,s)
 end
 local q,out=placement("place",500)
-assert(out.intent.action=="next_item" and not q.barrel_input_at and q.selection_started==500)
-current=nil;choice=196
-assert(tick(500.22,"place").intent==nil) -- first positive ID and usable frame
-usable=false;assert(tick(500.33,"place").intent==nil) -- invalidates the positive sample
-usable=true;assert(tick(500.45,"place").intent==nil)
-out=tick(500.56,"place")
-assert(out.intent.action=="use_selected" and out.intent.item=="mega_barrel_bomb")
-assert(q.barrel_input_at==500.56 and out.item_request.path=="barrel_selected")
-assert(not tick(500.7,"place").intent) -- single request
-choice=14
-q,out=placement("interrupt",510);assert(out.intent.action=="next_item")
+assert(out.intent.action=="release" and not q.barrel_input_at and q.selection_started==500)
+current=nil
+out=tick(500.22,"place")
+assert(not out.intent and out.item_request.accepted and barrel_calls==1)
+assert(q.barrel_input_at==500.22 and out.item_request.path=="native_gui_item_request")
+assert(not tick(500.7,"place").intent and barrel_calls==1)
+q,out=placement("interrupt",510);assert(out.intent.action=="release")
 current={action="dodge",direction="left"}
 out=tick(510.16,"interrupt")
 assert(out.intent.action=="dodge" and q.selection_cancelled and not q.barrel_input_at)
-q,out=placement("wrong_target",520);assert(out.intent.action=="next_item")
-current=nil;choice=196;observation.target_unique_index=8
+q,out=placement("wrong_target",520);assert(out.intent.action=="release")
+current=nil;observation.target_unique_index=8
 assert(not tick(520.25,"wrong_target").intent and q.selection_cancelled and not q.barrel_input_at)
 observation.target_unique_index=7
 q,out=placement("awake",530);current=nil
@@ -227,16 +234,66 @@ runtime.tick(540.1,false,{session="pause"})
 assert(q.selection_cancelled and not q.barrel_input_at)
 q,out=placement("moving",550);current=nil
 observation.player_position={x=1.78,y=0,z=1}
-assert(not tick(550.12,"moving").intent and not q.barrel_input_at) -- still sliding, re-arm the match
+assert(tick(550.12,"moving").intent.action=="release" and not q.barrel_input_at) -- still sliding, re-arm the match
 observation.player_position={x=4,y=0,z=1}
 assert(not tick(550.24,"moving").intent and q.selection_cancelled)
 observation.player_position={x=1.5,y=0,z=1}
 can_place=false
 q,out=placement("cannot_place",560)
 assert(not out.intent and q.selection_cancelled and not q.barrel_input_at)
-print("Barrel cursor: two fresh matching frames, interruption, different target, waking and focus loss passed")
+print("Barrel placement: two fresh matching frames, interruption, different target, waking and focus loss passed")
+-- Run the same radial queue through the complete task loop with a
+-- synthetic equipped palette and no engine, inventory or XInput writes.
+do
+    local radial=require("orange.radial")
+    local previous_order=radial.order
+    local function cells(values)
+        local list={}
+        for index=1,12 do
+            local v=values[index]
+            list[index]=type(v)=="table" and v or {kind=v and 0 or -1,value=v or 0}
+        end
+        return list
+    end
+    local v={current=1,decision=0,origin=0,layout=0,swap=0,id=4,health=105,pages={}}
+    v.pages[2]=cells({20,{kind=2,value=106},{kind=2,value=12},{kind=2,value=105}})
+    v.pages[5]=cells({21,23,24,26})
+    radial.order=function(c,o,t,n,i) return previous_order(c,o,t,n,i,function()return v end)end
+    package.loaded["orange.combat"].new=function()
+        return {config={input_backend="gamepad"},step=function()return current,"move" end,
+                item_dispatched=function()sent=sent+1 end,item_rejected=function()rejected=rejected+1 end}
+    end
+    api.quick_use=function()error("confirmed radial must not fall through") end
+    active,result,observation.playing,observation.success,observation.result=true,false,true,false,false
+    observation.wakeup,observation.target_object_address,observation.quest_id=nil,"mob",450
+    observation.hunter_action_name,observation.drawn,observation.mounted="app.PlayerCommonAction.cRun",false,false
+    observation.inventory={max_potion=2,mega_potion=5}
+    observation.distance,observation.target_hp,observation.health_ratio,observation.health=12,500,.4,60
+    current={action="strafe",direction="left",side_item="max_potion"}
+    local x=tick(565,"radial")
+    assert(x.intent.action=="radial_use" and x.intent.slot==3 and x.intent.auto and x.intent.direction=="left")
+    assert(x.item_request.path=="gamepad_radial" and x.item_request.accepted)
+    current={action="guard"}
+    observation.health=90
+    x=tick(565.58,"radial")
+    assert(x.intent.action=="guard" and not x.last_item,"HP alone is not a pouch receipt")
+    observation.inventory.mega_potion=4
+    x=tick(565.88,"radial")
+    assert(x.last_item.verified and x.last_item.used=="mega_potion" and x.last_item.after==4)
+    v.current=1
+    current={action="use_item",item="max_potion"}
+    assert(tick(567,"stop-wheel").intent.action=="radial_use")
+    current={action="dodge",direction="left"}
+    x=tick(567.09,"stop-wheel")
+    assert(x.intent.action=="dodge" and not x.item_request)
+    v.current=1
+    current=nil
+    x=tick(567.34,"stop-wheel")
+    assert(not x.intent and not x.item_request)
+    radial.order=previous_order
+end
 
--- Only an actual new departure for this pilot arms the once-only seed.
+-- Do not wait for attack buffs or eat a steak on departure.
 local quest=package.loaded["orange.quest"]
 quest.prepare=function()return true,"accepted" end
 quest.depart=function()return "camp" end
@@ -244,19 +301,10 @@ local expected_asset="600100"
 package.loaded["orange.supply"].step=function(_,asset)
     assert(asset==expected_asset); return "done",{detail="topped up"}
 end
-local camp_selected,camp_usable=1,true
-api.cursor=function(name)
-    return camp_selected,({well_done_steak=8,might_seed=125})[name],camp_usable
-end
+api.cursor=function()error("camp item selector must not run")end
 package.loaded["orange.combat"].new=function()return {
-    item_dispatched=function()end,
-    step=function(self,o)
-        if o.max_health<150 and not self.meal_attempted then
-            self.meal_attempted=true
-            return {action="use_item",item="well_done_steak"},"steak"
-        end
-        return {action="mount"},"travel"
-    end}
+    item_dispatched=function()error("no item before departure")end,
+    step=function()return {action="mount"},"travel" end}
 end
 local function depart(t,session,hp,seed,asset)
     expected_asset=asset or "600100"; goal.asset_id=expected_asset
@@ -270,37 +318,10 @@ local function depart(t,session,hp,seed,asset)
     assert(tick(t,session).phase=="departing")
     active,observation.playing,observation.quest_id=true,true,goal.mission_id
 end
-depart(600,"seed-first-window",100,0)
-camp_selected=8
-assert(not tick(600.1,"seed-first-window").intent)
-assert(tick(600.25,"seed-first-window").intent.item=="well_done_steak")
-observation.max_health=150
-assert(tick(600.5,"seed-first-window").intent.action=="next_item")
-camp_selected,camp_usable=125,false
-assert(not tick(600.8,"seed-first-window").intent)
-camp_usable=true
-assert(not tick(601,"seed-first-window").intent)
-local go=tick(601.12,"seed-first-window")
-assert(go.intent.action=="use_selected" and go.intent.item=="might_seed" and go.item_request.path=="camp_selected")
-assert(not tick(601.4,"seed-first-window").intent)
-observation.buffs.seed=179.5
-local verified_seed=tick(602.9,"seed-first-window")
-assert(verified_seed.intent.action=="mount" and verified_seed.last_item.verified and verified_seed.last_item.name=="might_seed")
-observation.buffs.seed=0
-assert(tick(603.1,"seed-first-window").intent.action=="mount","one seed dispatch per departure")
-depart(610,"already-buffed",150,50)
-assert(tick(610.2,"already-buffed").intent.action=="mount")
-depart(620,"nearby-threat",150,0)
-camp_selected=1
-assert(tick(620.2,"nearby-threat").intent.action=="next_item")
-observation.in_combat,observation.distance=true,6
-assert(tick(620.5,"nearby-threat").intent.action=="mount","unsafe cursor selection must be abandoned")
+depart(600,"external",100,0)
+assert(tick(600.2,"external").intent.action=="mount")
+depart(610,"already",150,50)
+assert(tick(610.2,"already").intent.action=="mount")
 depart(630,"another-quest",150,0,"101000")
 assert(tick(630.2,"another-quest").intent.action=="mount")
-depart(640,"seed-timeout",150,0)
-camp_selected=1
-assert(tick(640.2,"seed-timeout").intent.action=="next_item")
-camp_selected=125
-assert(tick(647.3,"seed-timeout").intent.action=="mount","expired selection cannot use the next item")
-assert(tick(648,"seed-timeout").intent.action=="mount","do not start a second selection after timeout")
-print("600100 opening seed: steak first, confirmed cursor twice, timer receipt, no repeat, danger and other-quest gates passed")
+print("External buffs and meal ownership respected")

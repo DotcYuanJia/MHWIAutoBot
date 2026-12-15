@@ -26,8 +26,10 @@ function M.step(self,obs,now,ctx)
     if Exchange.press(self,obs,now,move,timed_shot,close_beam,nearby_shape,body_eta,ground,spark) then return end
     local combo,note=self:combo_defense(obs,now,move,body_eta)
     if note then return combo,note end
-    local offset, offset_reason = self:plan_offset(obs, now, move, nearby_shape)
-    if offset then return offset, offset_reason end
+    if not ctx.offset_checked then
+        local offset,offset_reason=self:plan_offset(obs,now,move,nearby_shape)
+        if offset then return offset,offset_reason end
+    end
     if not timed_shot and not close_beam and not ground and not spark then
         local block,why=Duel.frontal(self,obs,now,self.hunter_move,move,hit,guard_delay(obs,self.hunter_move))
         if why then return block,why end

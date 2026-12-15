@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- One optional sneak on the assigned target. The gamepad may try the
 -- ordinary interaction on the final rear approach before the icon appears.
 local Sneak={}
@@ -143,7 +144,7 @@ function Sneak:step(obs,now)
         or obs.target_airborne==true or (obs.health_ratio or 0)<0.75 then return result(false,"sneak_gate_unavailable") end
     self.last_probe=now
     if not self.transit_deadline then self.transit_deadline,self.uid=now+12,s.uid end
-    local pad=self.pad and obs.quest_id==450 and obs.target_id==23
+    local pad=self.pad and ReyTarget.assigned(obs) and obs.target_id==23
         and obs.target_profile=="rey_dau" and obs.target_legendary==2
     local expired=now>=self.transit_deadline or self.deadline and now>=self.deadline
     -- 5732fa: already 6.1 m from the root and facing the rear, with a

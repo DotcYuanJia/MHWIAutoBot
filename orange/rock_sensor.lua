@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- ST101, GM019_001_00. Read only. A successful hook requires the
 -- live game UI to select the same GameObject as the local stage actor.
 local R={}
@@ -70,7 +71,7 @@ local function scan(o,now,call,point,enum,matrix,angles,rec,field)
 end
 
 function R.observe(o,now,call,point,enum,mat,angles,field)
-    if not o.playing or not o.target_found or o.quest_id~=450 or o.target_id~=23
+    if not o.playing or not o.target_found or not ReyTarget.assigned(o) or o.target_id~=23
         or o.target_legendary~=2 or not o.player_position or not o.target_position
         or o.loading or not o.target_unique_index or not mat then return end
     local p,t=o.player_position,o.target_position

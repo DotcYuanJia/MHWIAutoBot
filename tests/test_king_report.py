@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from analyze_hunt import king_hunt_metrics, king_hunt_lines, report
+from analyze_hunt import execution_review, king_hunt_metrics, king_hunt_lines, report
 
 
 def frame(t, hp=100, hits=2, damage=90, fg=True, uid=4, **fields):
@@ -17,6 +17,68 @@ def frame(t, hp=100, hits=2, damage=90, fg=True, uid=4, **fields):
 
 
 class KingReportTest(unittest.TestCase):
+    def test_default_summary_reads_legacy_titles_and_checks_result_identity(self):
+        rows = [frame(1), frame(1.2, hits=3, damage=190)]
+        for row in rows:
+            row["quest"] = dict(asset_id="650002", mission_id=609, title="沙之古城的睥睨者")
+            row["obs"].update(quest_id=609, quest_asset_id="650002", selected_mission_id=609,
+                              target_id=23, target_legendary=2)
+        rows.append(dict(phase="unconfirmed", elapsed=3, outcome="success",
+                         result_info=dict(mission_id=609, end_type=2, clear_time_ms=1471790)))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "event.jsonl"
+
+            def summary():
+                path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+                return report([path], 90)
+
+            text = summary()
+            self.assertIn("Ruler of the Desert Kingdom", text)
+            self.assertIn("reward collection unconfirmed", text)
+            self.assertIn("24:31.79", text)
+            self.assertIn("| Full trace | 1 | 100.0 |", text)
+            self.assertNotRegex(text, r"[\u3400-\u9fff]")
+            rows[-1]["result_info"]["mission_id"] = 450
+            self.assertIn("Clear unconfirmed", summary())
+            self.assertNotIn("24:31.79", summary())
+            rows[-1]["trial_stop"] = "contact budget reached"
+            self.assertIn("Trial stopped", summary())
+
+    def test_shortcut_switch_dispatch_and_effect_are_distinct(self):
+        rows=[frame(1),frame(1.2),frame(1.5),frame(1.7)]
+        rows[0].update(intent={"action":"radial_page"},dispatch="sent")
+        rows[1].update(intent={"action":"radial_use"},dispatch="sent",
+                       item_request=dict(name="max_potion",primary="strafe",path="gamepad_radial",
+                                         accepted=True,at=1.2))
+        rows[2].update(last_item=dict(name="max_potion",used="mega_potion",at=1.2,verified=True))
+        rows[3].update(intent={"action":"radial_use"},dispatch="rejected",
+                       item_request=dict(name="lifepowder",primary="strafe",path="gamepad_radial",
+                                         accepted=True,at=1.7))
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"wheel.jsonl"
+            path.write_text("\n".join(map(json.dumps,rows)),encoding="utf-8")
+            text=report([path],90,lang="zh-CN")
+            self.assertIn("轮盘换页 1 次，使用输入 1 次",text)
+            self.assertIn("轮盘已派发 | 已生效（回复药 G）",text)
+            self.assertIn("轮盘未派发 | 未确认",text)
+
+    def test_ten_star_offset_results_are_distinct_and_deduplicated(self):
+        def row(t,action=None,**response):
+            r=frame(t,quest_asset_id="650002",quest_id=912345,selected_mission_id=912345,
+                    target_id=23,target_legendary=2,offset_response=response)
+            r["quest"]={"asset_id":"650002","mission_id":912345}
+            if action:
+                r.update(dispatch="sent",intent={"action":action,"offset_follow":action=="attack"})
+            return r
+        proof=dict(at=1,started=True,proof="hunter_success_and_target")
+        rows=[row(1,"offset"),row(1.1,at=1,started=True),row(2,"attack",**proof),
+              row(2.1,state="follow_observed",**proof),row(2.2,state="follow_observed",**proof),
+              row(4,"offset"),row(4.2,at=4,started=True),row(7,"offset")]
+        bad=row(8,"offset")
+        bad["obs"]["selected_mission_id"]=450
+        lines,_=execution_review(rows+[bad])
+        self.assertIn("上捞派发 3 次，观察到起手 2 次，有成功证据 1 次。追击派发 1 次，追击动作回读 1 次","".join(lines))
+
     def test_baseline_and_hp_threshold_are_independent_of_monster_health(self):
         rows=[frame(0,125,13,1800),frame(.35,115,14,1940,target_hp=550,
                  hunter_action_name="app.PlayerCommonAction.cDamageEarStartS"),
@@ -70,7 +132,7 @@ class KingReportTest(unittest.TestCase):
             rows=[frame(1),frame(1.3,60,max_health=100,action_name="app.Em0156_00Action.cBladeSlam")]
             for r in rows: del r["quest"]  # legacy ordinary mission ID still identifies this trial
             p.write_text("\n".join(map(json.dumps,rows)),encoding="utf-8")
-            text=report([p],90)
+            text=report([p],90,lang="zh-CN")
             self.assertIn("cRailgun → cBladeSlam",text)
             self.assertIn("体力上限也下降",text)
             self.assertIn("基线",text)

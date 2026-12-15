@@ -1,4 +1,4 @@
-"""Audit the railgun shots in local A Silent Flash hunt logs."""
+"""Audit the railgun shots in the two solo Rey Dau events."""
 import argparse
 from bisect import bisect_left, bisect_right
 from collections import Counter
@@ -7,6 +7,9 @@ import json
 import math
 from pathlib import Path
 import sys
+if not __package__:
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from autobot.quests import rey_mission
 
 
 # Game-authored ShellCreate frames. Each group of tree candidates agrees on
@@ -56,7 +59,7 @@ class Sample:
         o = row.get("obs") or {}
         quest = row.get("quest") or {}
         asset = quest.get("asset_id") if isinstance(quest, dict) else None
-        pilot = str(asset) == "600100" if asset is not None else o.get("quest_id") == 450
+        pilot = rey_mission(o,quest)
         name = o.get("action_name") or ""
         actor = (o.get("hunter_action_name") or "").rsplit(".", 1)[-1]
         valid = bool(row.get("foreground") is True and pilot and o.get("playing") is True
@@ -64,7 +67,7 @@ class Sample:
         # At the final faint, MissionManager may drop BOTH the active mission
         # ID and the monster before reporting HP=0. Accept only this explicit
         # death, adjacent to an observed live pilot hunter; never bridge loads.
-        same_or_gone = (asset is None or str(asset) == "600100") and o.get("quest_id") in (None, -1, 450)
+        same_or_gone = pilot or (asset in (None,"600100","650002") and o.get("quest_id") in (None,-1))
         terminal = (row.get("foreground") is True and same_or_gone and o.get("health") == 0
                     and not o.get("loading") and (o.get("failed") is True or actor.startswith("cDie")))
         return cls(row["elapsed"], valid, terminal, name.rsplit(".", 1)[-1], o.get("motion_bank_id"),
@@ -280,7 +283,7 @@ def main():
     parser.add_argument("logs", nargs="+", type=Path)
     parser.add_argument("--summary", action="store_true", help="仅输出各类数量和不完整动作段")
     args = parser.parse_args()
-    print("# 无言的闪光 · 雷炮逐发复盘\n")
+    print("# 历战王煌雷龙 · 雷炮逐发复盘\n")
     print("仅使用前台、已确认目标的试点记录。按原生发射关键帧对齐时间（≈ 表示近帧外推或较疏插值）。"
           "同一帧的互斥变体只算一次。命令须有 sent；相邻 0.60 秒内实际进入翻滚、举盾或肩撞才记动作回读。\n")
     print("掉血取发射前 0.08 秒至后 0.65 秒区间内相邻采样所覆盖的生命下降，忽略小于 0.01 HP 的浮点抖动，另标不足 12 的小额降血。"

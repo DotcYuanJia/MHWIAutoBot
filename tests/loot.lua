@@ -122,9 +122,9 @@ ctx.get_IsView=false
 assert(select(3,loot:step(8,obs))==nil and claims==1)
 assert(select(3,loot:step(10,obs))==nil and claims==1)
 ctx.getState=8
-assert(select(3,loot:step(11,obs))==nil and not loot:settled())
+assert(select(3,loot:step(11,obs)).action=="confirm" and loot:settled(), "No receipt needed on the actual summary")
 item.get_IsReceived=true
-assert(select(3,loot:step(12,obs)).action=="confirm" and loot:settled())
+assert(not select(3,loot:step(12,obs)) and loot:settled())
 assert(loot.report.materials[1].item_id==777 and loot.report.materials[1].quantity==2)
 local dialog={get_NotifyWindowId=349,get_DefaultIndex=1}
 gui_data.getNotifyWindowModule=object({_CurInfoApp=object(dialog),["exists(app.GUINotifyWindowDef.ID)"]=true})
@@ -146,4 +146,33 @@ ctx.getState=8
 assert(select(3,other:step(18,other_obs))==nil and not other:settled())
 results.get_MissionId=76
 assert(select(3,other:step(19,other_obs)).action=="confirm" and other:settled())
+do
+    local j=Loot.new({asset_id="650002",mission_id=609,enemy_id=23,legendary_id=2},"gamepad")
+    local role={playing=true,quest_id=609,result=true,player_ready=true}
+    j:observe(role)
+    results.get_MissionId=609
+    ctx.getState=7
+    grid._Mode=1
+    gui_data.getGUI=object({_Visible=true,get_IsViewMode=false,
+        get_PartsRewardItems=object({_Mode=1,_Info=object(grid_data),["receiveAll()"]=function()claims=claims+1 end})})
+    grid_data.getNotRecievedItemCount=5
+    local before=claims
+    assert(select(3,j:step(22,role))==nil and claims==before+1)
+    assert(select(3,j:step(24,role))==nil and claims==before+1)
+    gui_data.getNotifyWindowModule=object({_CurInfoApp=object(dialog),["exists(app.GUINotifyWindowDef.ID)"]=true})
+    dialog.get_NotifyWindowId=351
+    assert(select(3,j:step(24.1,role)).action=="confirm")
+    gui_data.getNotifyWindowModule=nil
+    grid_data.getNotRecievedItemCount=0
+    assert(select(3,j:step(24.25,role))==nil)
+    grid_data.getNotRecievedItemCount=5
+    assert(select(3,j:step(24.4,role))==nil and not j.report.claims.JUDGE.verified)
+    assert(select(3,j:step(24.6,role))==nil and claims==before+1)
+    assert(select(3,j:step(25.3,role))==nil and claims==before+2)
+    assert(select(3,j:step(27.3,role))==nil and claims==before+2)
+    assert(j.report.claims.JUDGE.reopened==1 and j.report.claims.JUDGE.remaining==5)
+    grid_data.getNotRecievedItemCount=0
+    j:step(27.4,role)
+    assert(j.report.claims.JUDGE.verified and j.report.claims.JUDGE.remaining==0)
+end
 print("loot gates, native Receive All request, receipt reconciliation and summary passed")

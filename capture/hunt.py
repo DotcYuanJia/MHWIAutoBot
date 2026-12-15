@@ -11,6 +11,9 @@ import time
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parent
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+from autobot.quests import DEFAULT_QUEST, REY_EVENTS
 
 
 def read(file):
@@ -58,7 +61,7 @@ def chapters(folder,trace,offset,duration):
     return path
 
 
-def combine(folder,trace,started,output):
+def combine(folder,trace,started,output,quest=DEFAULT_QUEST):
     video=read(folder/"game.json")
     sound=read(folder/"game.wav.json")
     duration=video["encoded"]/video["fps"]
@@ -70,7 +73,7 @@ def combine(folder,trace,started,output):
         "-i",folder/"game.wav","-f","ffmetadata","-i",meta,
         "-map","0:v:0","-map","1:a:0","-map_chapters","2","-c:v","copy",
         "-c:a","aac","-b:a","192k","-af","apad","-t",f"{duration:.4f}",
-        "-metadata","title=Monster Hunter Wilds - A Silent Flash",output],check=True)
+        "-metadata","title=Monster Hunter Wilds - "+REY_EVENTS[quest],output],check=True)
     info=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries",
         "format=duration,size:stream=codec_type,codec_name,width,height,r_frame_rate,duration",
         "-of","json",output]))
@@ -90,7 +93,9 @@ def main():
     parser.add_argument("--input",choices=("gamepad","keyboard"),default="gamepad")
     parser.add_argument("--keep-raw",action="store_true",help="Keep raw MKV and WAV beside the verified MP4")
     parser.add_argument("--probe",action="store_true",help="Short game-only recording, no controller")
-    parser.add_argument("--resume",action="store_true",help="Only continue the already active 600100 quest")
+    parser.add_argument("--quest",choices=tuple(REY_EVENTS),default=DEFAULT_QUEST)
+    parser.add_argument("--game",type=Path,help="Wilds installation directory")
+    parser.add_argument("--resume",action="store_true",help="Only continue the selected active quest")
     parser.add_argument("--trial-seconds",type=int,help="Stop the pilot on a major mistake or this contact time")
     args=parser.parse_args()
     if args.trial_seconds is not None and (args.probe or not 1<=args.trial_seconds<=600):
@@ -104,7 +109,7 @@ def main():
         raise SystemExit("Build OrangeGameAudio and install FFmpeg with NVENC first")
     if shutil.disk_usage(ROOT).free < (1 if args.probe else 40)*1024**3:
         raise SystemExit("Need space for both capture and MP4")
-    prefix="nvenc-probe" if args.probe else "capture-600100"
+    prefix="nvenc-probe" if args.probe else "capture-"+args.quest
     stamp=time.strftime("%Y%m%d-%H%M%S")
     folder=ROOT/"runs"/f"{prefix}-{stamp}"
     folder.mkdir(exist_ok=False,parents=True)
@@ -134,10 +139,11 @@ def main():
         if args.probe:time.sleep(3)
         else:
             options=["--input",args.input]
+            if args.game:options+=["--game",str(args.game)]
             if args.resume:options.append("--resume")
             if args.trial_seconds is not None:options+=["--trial-seconds",str(args.trial_seconds)]
             rc=subprocess.call([sys.executable,"-B","-X","utf8","-u",ROOT/"bot.py","run",
-                                "--quest","600100","--parts","live"]+options,cwd=ROOT)
+                                "--quest",args.quest,"--parts","live"]+options,cwd=ROOT)
             found=set((ROOT/"runs").glob("*.jsonl"))-before
             matching=[]
             for path in found:
@@ -151,10 +157,10 @@ def main():
         for marker in ("game.stop","game.wav.stop"):(folder/marker).touch()
         if video:video.wait()
         sound.wait()
-    if not video or video.returncode or sound.returncode:raise SystemExit("Recorder error; inspect the capture folder.")
-    title="probe" if args.probe else "MHWIAutoBot-600100-"+(trace.stem if trace else stamp)
+    if not video or video.returncode or sound.returncode:raise SystemExit("Recorder error. Inspect the capture folder.")
+    title="probe" if args.probe else "MHWIAutoBot-"+args.quest+"-"+(trace.stem if trace else stamp)
     movie=folder/(title+".mp4")
-    combine(folder,trace,started,movie)
+    combine(folder,trace,started,movie,args.quest)
     if not args.keep_raw:
         if __package__:
             from .archive_media import raw_files, stage

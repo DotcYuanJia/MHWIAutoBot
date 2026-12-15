@@ -303,7 +303,7 @@ def report(reviews):
     pairs = sum((z.pairs for _, z in reviews), Counter())
     first = pre[.60]["first"]
     lines = [
-        "# 无言的闪光 · 碰撞观测覆盖",
+        "# 历战王煌雷龙 · 碰撞观测覆盖",
         "",
         f"{len(all_losses)} 笔可连续核对的掉血中，{len(physical)} 笔只与身体攻击轨道的帧窗重叠。"
         f"其中 {pre[.35]['matched']} 笔在掉血前 0.35 秒读到了对应请求的形状，"
@@ -313,7 +313,7 @@ def report(reviews):
         "",
         "## 分组依据",
         "",
-        "只使用前台、任务 450、目标 23、历战王标记 2 的 hunt 记录。"
+        "只使用前台、单怪活动 600100 或 650002、目标 23、历战王标记 2 的 hunt 记录。"
         "相邻两行必须是同一启动、会话和目标，观测时差在 (0, 0.45] 秒内，"
         "并通过 roll_review.continuous 校验。跨段、失焦或上限变化时清空历史。"
         "净降至少 10 HP 或降到 0 才登记，允许相邻的力尽行切到 travel 或 quest_end。"

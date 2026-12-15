@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- Normal Slinger Flash Pods against Rathalos or the designated Rey Dau. The game owns
 -- loading, ammo consumption and the monster's response to a flash.
 local Flash = {}
@@ -39,7 +40,7 @@ function Flash.new(goal, source)
         next_sample=0,next_input=0,next_shot=0,attempts=0,verified=0},Flash)
 end
 
--- Only the on-foot Xbox pilot selects offensive flash windows for 600100.
+-- Only the on-foot Xbox pilot selects offensive flash windows for Rey Dau.
 -- Never hold aim through a physical contact or the end of beam tracking.
 local function nearby_current(o,now)
     if not o.ground_events then return false end
@@ -79,32 +80,10 @@ local function king_window(o,now)
     end
 end
 
--- Select once while the bird follows the game's own path. No assumptions
--- about pouch order. One X only after two consistent, usable readings.
-local function prepare(self,o,now,a,result)
-    if self.prepared or (a.type==a.flash and a.loaded>0) then return end
-    if not self.started_bar then self.started_bar=now end
-    if now-self.started_bar>7.8 then self.prepared=true;return result("ride_bar_timeout") end
-    if now<(self.bar_at or 0) then return result("ride_cursor_wait") end
-    local cursor=self.source.cursor or require("orange.items").cursor
-    local ok,selected,wanted,can=pcall(cursor,"flash_pod")
-    if not ok or not finite(selected) or wanted~=a.item then return result("ride_cursor_unavailable") end
-    o.selected_item_id,o.wanted_item_id,o.selected_item_usable=selected,wanted,can
-    if selected~=wanted then
-        self.matched,self.bar_at=false,now+.185
-        return result("ride_select_flash",{action="next_item"})
-    end
-    if not self.matched or not can then
-        self.matched,self.bar_at=can==true,now+.135
-        return result("ride_verify_flash",{action="release"})
-    end
-    self.prepared,self.bar_at=true,now
-    return result("ride_load_flash",{action="use_selected",item="flash_pod",duration=.14})
-end
-
 function Flash:step(o,now,allow)
     local g=self.goal
-    local king=g and g.enemy_symbol=="EM0156_00_0" and g.asset_id=="600100" and g.mission_id==450
+    local king=g and g.enemy_symbol=="EM0156_00_0" and ReyTarget.event(g.asset_id) and (g.asset_id=="600100" and g.mission_id==450
+        or g.asset_id=="650002" and o and ReyTarget.assigned(o) and o.quest_asset_id==g.asset_id)
         and g.enemy_id==23 and g.legendary_id==2
     if not g or (not king and g.enemy_symbol~="EM0002_00_0") then return nil end
     local report={attempts=self.attempts,verified=self.verified,last=self.last}
@@ -170,12 +149,6 @@ function Flash:step(o,now,allow)
         self.air_since=self.air_since or now
     else
         self.air_since,self.ground_since=nil,nil
-    end
-    if king and allow and o.mounted and o.mount_navigating==true and o.in_combat==false
-        and (o.distance or 0)>86 and o.drawn==false and o.weapon_type==0
-        and not self.prepared and not o.item_pending and not o.damage_action and not o.ending
-        and a.pouch>0 and (a.type~=a.flash or a.loaded<=0) then
-        return prepare(self,o,now,a,result)
     end
     if king and allow and self.pending and now>=self.pending.at and now-self.pending.at<.127 then
         report.keep_aim=true

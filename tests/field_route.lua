@@ -86,4 +86,24 @@ for _,k in ipairs({"attack","guard","charge","offset","tackle","dodge","focus_st
     local i=F.guide(c,o,2.25,"cDash",{action=k,direction="right"},"protect")
     assert(i.action==k and i.direction=="right" and not i.move_yaw and not o.field_route)
 end
-print("On-foot terrain links, disengaging from the wall, sustained aggro and defense priority passed")
+-- 8fa389, L1714-1717. A was buffered at f4, a turn came at f15,
+-- and the game entered the roll at +216 ms. Only the stick persists.
+do
+    local c,o=sample()
+    o.quest_asset_id,o.quest_id,o.selected_mission_id,o.playing="650002",609,609,true
+    o.hunter_motion_bank_id,o.hunter_motion_id,o.hunter_action_frame=20,122,4.28
+    o.gs_tracks={slot=0,dodge={source="bits",index=3,pre=true,open=false}}
+    local i=F.roll_input(c,o,1,"cGuardEnd",{action="dodge",direction="right"},"dodge")
+    assert(i.duration>.216 and i.duration<.35 and c.roll_heading)
+    o.hunter_action_frame=15.21
+    assert(not F.roll_input(c,o,1.18,"cGuardEnd",{action="turn",degrees=39},"turn"))
+    assert(c.roll_heading and o.roll_buffer.stage=="stick" and o.roll_buffer.yaw==90)
+    local block={action="guard"}
+    assert(F.roll_input(c,o,1.19,"cGuardEnd",block,"guard")==block and not c.roll_heading)
+    o.hunter_action_frame=4.28
+    F.roll_input(c,o,2,"cGuardEnd",{action="dodge",direction="right"},"dodge")
+    o.hunter_motion_id,o.hunter_action_frame=60,2.23
+    local next_={action="approach"}
+    assert(F.roll_input(c,o,2.216,"cDodge",next_,"move")==next_ and not c.roll_heading)
+end
+print("On-foot terrain links, guard exit, buffered direction and defense priority passed")

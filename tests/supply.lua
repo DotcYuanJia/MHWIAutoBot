@@ -56,7 +56,7 @@ assert(step(s,0.6)=="waiting")
 local phase,report=step(s,0.9)
 assert(phase=="done" and report.moved.mega_potion==7)
 assert(report.before.mega_potion.box==145 and report.after.mega_potion.box==138)
-assert(report.items.might_seed=="absent_from_pouch" and report.items.max_potion=="box_empty")
+assert(not report.items.might_seed and report.items.max_potion=="box_empty")
 assert(step(s,1)=="done" and native_calls==1)
 
 s=reset("no_op")
@@ -73,12 +73,12 @@ assert(step(s,2.4,true)=="waiting")
 assert(step(s,2.65,true)=="done")
 
 s=reset("normal")
-stocks[169]={4,10}
+stocks[5]={0,0};stocks[11]={2,10}
 step(s,0);step(s,0.5,true)
 step(s,0.8,true)
 local partial,options,intent=step(s,3.2,true)
 assert(partial=="partial" and options.result=="partial" and options.moved.mega_potion==7)
-assert(options.items.mega_demondrug=="unchanged" and intent==nil and native_calls==1)
+assert(options.items.lifepowder=="unchanged" and intent==nil and native_calls==1)
 
 s=reset("normal")
 stocks[5],stocks[177],stocks[11]={0,995},{1,1927},{1,1727}
@@ -183,17 +183,17 @@ room,expect_noop=true,false
 stocks[4],stocks[125],stocks[175],stocks[169]={0,1},{0,33},{0,2},{0,500}
 local tp,tr
 for i=0,45 do tp,tr=step(s,i*.12) end
-assert(tp=="done" and #single_calls==3 and tr.empty_items.max_potion.requested==1)
-assert(tr.empty_items.might_seed.after.pouch==10 and tr.empty_items.might_seed.after.box==23)
-assert(tr.empty_items.demon_powder.result=="verified_transfer" and tr.moved.demon_powder==2)
+assert(tp=="done" and #single_calls==1 and tr.empty_items.max_potion.requested==1)
+assert(not tr.empty_items.might_seed and not tr.empty_items.demon_powder)
+assert(stocks[125][1]==0 and stocks[175][1]==0)
 assert(stocks[169][1]==0 and native_calls==1)
-room=false;single_calls={};s=reset("normal")
+room=false;single_calls={};s=reset("normal");stocks[4]={0,1}
 for i=0,12 do tp,tr=step(s,i*.12) end
-assert(tp=="done" and tr.empty_items.might_seed.result=="no_free_slot" and #single_calls==0)
-room=true;expect_noop=true;s=reset("normal")
+assert(tp=="done" and tr.empty_items.max_potion.result=="no_free_slot" and #single_calls==0)
+room=true;expect_noop=true;s=reset("normal");stocks[4]={0,1}
 for i=0,40 do tp,tr=step(s,i*.12) end
-assert(tp=="done" and tr.empty_items.might_seed.result=="no_transfer" and #single_calls==1)
-assert(tr.moved.might_seed==nil and tr.moved.mega_potion==7)
+assert(tp=="done" and tr.empty_items.max_potion.result=="no_transfer" and #single_calls==1)
+assert(tr.moved.max_potion==nil and tr.moved.mega_potion==7)
 room=true;expect_noop=false;single_calls={};s=reset("normal")
 stocks[196],stocks[14],stocks[125]={0,1},{0,10},{10,30}
 for i=0,40 do tp,tr=step(s,i*.12) end

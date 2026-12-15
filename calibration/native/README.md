@@ -12,7 +12,7 @@ Rebuilding static data requires your own game installation, PowerShell 7 (`pwsh`
 - `tools/meta/` contains MHWS_STM.list, rszmhwilds.json, and il2cpp_cache.json for the installed game version.
 - Static parsing depends on ReWildTool's WildsPakStack, RszJsonConverter, and the GetRszOption and GetEnumMaps methods in Program. Check the signatures when changing versions.
 
-Run the following from the repository root. Generated files are for local calibration and are ignored by Git by default.
+Run the following from the repository root. The candidate catalog uses English for display and keeps Simplified Chinese and Japanese aliases. Review the quest IDs and target conditions before replacing the bundled catalog. Keep the generated indexes local.
 
 ```powershell
 $gameDir = Read-Host "Game installation directory"

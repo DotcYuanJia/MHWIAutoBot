@@ -1,8 +1,9 @@
 -- Count damage notifications from the local hunter to the matching quest target.
 -- playHitMarkEffect receives the calculated damage and HitInfo together.
 local Hits = {}
+local ReyTarget = require("orange.rey_target")
 local Wake = require("orange.wakeup")
-local mission_id, species, rank
+local mission_id, species, rank, record_parts
 local installed, hook_error = false, nil
 local tracking, unique, sample_time, inside = nil, nil, 0, false
 local count, total, last_time, last_damage, last_action = 0, 0, nil, nil, nil
@@ -78,7 +79,7 @@ local function record(args)
     count, total = count+1, total+amount
     last_time, last_damage = os.clock(), amount
     local sleeper=sleep_target and sleep_target==tracking and not sleep_hit
-    if sleeper or mission_id==450 then
+    if sleeper or record_parts then
         local proof={index=count, action=last_action, damage=amount, at=last_time,uid=unique}
         if sleeper then sleep_hit=proof end
         pcall(function()
@@ -112,7 +113,7 @@ local function record(args)
             if data then proof.attack_type=data:get_type_definition():get_full_name() end
         end)
         pcall(contact,hit,proof)
-        if mission_id==450 then
+        if record_parts then
             if #recent>=8 then table.remove(recent,1) end
             recent[#recent+1]=proof
         end
@@ -147,6 +148,7 @@ function Hits.reset()
 end
 
 function Hits.observe(obs)
+    record_parts=ReyTarget.assigned(obs)
     if not tried then
         tried = true
         local ok, err = pcall(install)
@@ -181,7 +183,7 @@ function Hits.observe(obs)
         sleep_target = nil
     end
     obs.sleep_first_hit = sleep_hit
-    if tracking and mission_id==450 then
+    if tracking and record_parts then
         for i=#recent,1,-1 do
             local q=recent[i]
             if q.uid~=unique or sample_time<q.at or sample_time-q.at>.42 then table.remove(recent,i) end

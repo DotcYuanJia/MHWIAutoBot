@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- One action may change motion banks and contain more than one attack.
 -- Native anticipation markers must not consume the roll for a later shot.
 local T={}
@@ -6,7 +7,7 @@ local T={}
 local function takeoff(o,m,s,now)
     local i=o.motion_id
     if m~="cToRailgunShortRangeTakeOff" or o.target_profile~="rey_dau"
-        or o.quest_id~=450 or o.target_legendary~=2 or o.motion_bank_id~=2
+        or not ReyTarget.assigned(o) or o.target_legendary~=2 or o.motion_bank_id~=2
         or (i~=365 and i~=366 and i~=367 and i~=368) or type(o.action_frame)~="number"
         or o.rail_sensor_error then return end
     local events=o.rail_events or {}

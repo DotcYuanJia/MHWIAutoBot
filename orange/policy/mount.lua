@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- Seikret navigation and rescue after knockdown.
 local Rey=require("orange.rey")
 local Rider=require("orange.rider")
@@ -38,11 +39,34 @@ function M:steer_mount(obs,now,move,category,hunter,crossing,recovery)
     end
     if crossing then obs.ride_crossing=crossing end
     if self.rescue and not crossing and (obs.health_ratio or 1)<.45 and obs.distance>=13
-        and not obs.item_pending and not self.rescue.side_attempt and (obs.body_attack_shapes or 0)==0 then
-        local item=self:heal_item(obs,now,true)
-        if item then
-            self.rescue.side_attempt=true
-            self:add_side_item(keys,obs,item,now)
+        and not obs.item_pending and (obs.body_attack_shapes or 0)==0 then
+        local rescue=self.rescue
+        local critical=obs.health_ratio<.27 and self.config and self.config.input_backend=="gamepad"
+        local turning=hunter=="cPorterRideTurn90" or hunter=="cPorterRideTurn180"
+        -- A missed ground heal should not be repeated through the same
+        -- UI path before trying the actual equipped radial shortcut.
+        if self.config.input_backend=="gamepad" and not (turning or through or keys.sprint
+            or rescue.drink_at or rescue.side_attempt or obs.storm or obs.ground_events
+            or obs.beam_events or obs.beam_risk) and obs.distance>=16
+            and self.missed_on_foot and next(self.missed_on_foot) and self:can_use(obs,"mega_potion",now) then
+            rescue.drink_at=now
+            self:add_side_item(keys,obs,"mega_potion",now)
+        end
+        if not rescue.side_attempt and not rescue.drink_at and not (critical and turning) then
+            local item=self:heal_item(obs,now,true)
+            if item then
+                rescue.side_attempt=true
+                self:add_side_item(keys,obs,item,now)
+            end
+        end
+        -- A timed-out pouch request used to force a dismount at 1 HP.
+        -- One alternate item can share an existing safe arc. Never
+        -- slow the rider or start consuming a drink while crossing fire.
+        if critical and not (turning or through or keys.sprint or keys.side_item or rescue.drink_at
+            or obs.storm or obs.ground_events or obs.beam_events or obs.beam_risk)
+            and obs.distance>=16 and self:can_use(obs,"mega_potion",now) then
+            rescue.drink_at=now
+            self:add_side_item(keys,obs,"mega_potion",now)
         end
     end
     return self:emit(now,.12,"strafe","circle and rejoin target",keys)
@@ -121,7 +145,7 @@ function M:rescue_knockdown(obs, now, hunter_move)
         -- end of the pass, the next beam fired during the pickup. Allow
         -- normal recovery and a timed defense when not critically hurt.
         local m=enemy_move(obs)
-        if obs.quest_id==450 and obs.target_id==23 and obs.target_legendary==2 and obs.health_ratio>=.30
+        if ReyTarget.assigned(obs) and obs.target_id==23 and obs.target_legendary==2 and obs.health_ratio>=.30
             and obs.distance>=12 and obs.distance<=30 and obs.drawn and obs.rey_forecast
             and obs.rey_forecast.family=="pass_end" and m=="cToBladeGlideFromGroundToGroundAttack"
             and obs.motion_bank_id==2 and (obs.motion_id==153 or obs.motion_id==154)

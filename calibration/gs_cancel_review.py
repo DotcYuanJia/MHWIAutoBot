@@ -456,7 +456,7 @@ def report(data, trials, verbose=False):
                      f"{a.status} | {details(a)} |")
     lines += [
         "", "## 狩猎样本口径", "",
-        "只用前台、未加载、任务 450、目标 23、历战王标记 2、武器编号 0 的 hunt 样本。"
+        "只用前台、未加载、单怪活动 600100 或 650002、目标 23、历战王标记 2、武器编号 0 的 hunt 样本。"
         "前后 boot、session 和目标唯一编号须一致，相邻 elapsed 与 observed_at 都要递增且不超过 450 毫秒，"
         "二者的增量差不超过 150 毫秒。目标消失时仅保留 roll_review.continuous 接受的紧邻明确力尽。"
         "时间列为 elapsed，延迟从派发行的 observed_at 算到首次回读。"

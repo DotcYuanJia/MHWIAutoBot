@@ -5,7 +5,7 @@ local chains=require("orange.rey_chains")
 local Evidence=require("orange.policy.evidence")
 local P={}
 local function pilot(o)
-    return o.quest_id==450 and o.target_legendary==2 and o.target_profile=="rey_dau"
+    return Attention.assigned(o) and o.target_legendary==2 and o.target_profile=="rey_dau"
         and o.target_found and o.target_unique_index and o.weapon_type==0
 end
 local prepared={
@@ -28,7 +28,7 @@ function P.observe(c,o,now,move)
     if s.move~=move then s.prev,s.move=s.move,move end
     s.at=now
     local key=s.prev and s.prev.."/"..move
-    local row=(key and chains[key]) or chains[move]
+    local row=o.quest_asset_id~="650002" and ((key and chains[key]) or chains[move])
     local q=o.enemy_intent
     if Evidence.changing(q) then
         local live=Evidence.request(q,now)

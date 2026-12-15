@@ -56,8 +56,7 @@ obs = encounter("cWalk", 185)
 obs.mounted, obs.mount_navigating, obs.in_combat = true, true, false
 obs.hunter_action_name = "app.PlayerCommonAction.cPorterRideDash"
 obs.buffs, obs.inventory = {seed=0}, {might_seed=3}
-local buff = Combat.new():step(obs, 0)
-assert(buff and buff.riding_buff and buff.item == "might_seed", "buff en route on a distant automatic ride")
+assert(not Combat.new():step(obs,0),"no automatic buffs en route")
 obs.distance = 40
 assert(not Combat.new():step(obs, 0), "keep the approach clear at close range")
 
@@ -71,8 +70,8 @@ local plain = Combat.new():step(without, 0)
 local runner = Combat.new()
 local seeded = runner:step(obs, 0)
 assert(seeded.action == plain.action and seeded.sprint == plain.sprint and seeded.duration == plain.duration)
-assert(seeded.side_item == "might_seed" and seeded.item_mode == "quick", "fast item rides on pursuit")
-runner:item_dispatched("might_seed", 0)
+assert(not seeded.side_item,"no combat buffs on approach")
+runner:item_dispatched("max_potion",0)
 obs.item_pending = true
 local continue = runner:step(obs, .4)
 assert(continue.action == "approach" and continue.sprint and not continue.side_item, "keep sprinting while pending")
@@ -109,7 +108,7 @@ assert(runner:step(obs, .3).action == "dodge", "pending item cannot delay the di
 obs = encounter("cWalk", 30)
 obs.in_combat, obs.inventory, obs.buffs = true, {mega_demondrug=1}, {drug=0}
 local moving_drug = Combat.new():step(obs, 0)
-assert(moving_drug.sprint and moving_drug.side_item=="mega_demondrug", "buff keeps the chase input")
+assert(moving_drug.sprint and not moving_drug.side_item, "pursuit ignores external buffs")
 obs = encounter("cWalk", 19)
 obs.in_combat, obs.arena, obs.health_ratio = true, true, .34
 obs.inventory, obs.hunter_action_name = {mega_potion=4}, "app.PlayerCommonAction.cStepUpWallDash"
@@ -151,9 +150,5 @@ obs=encounter("cWalk",135)
 obs.in_combat,obs.max_health,obs.inventory=false,100,{well_done_steak=2}
 obs.hunter_action_name="app.PlayerCommonAction.cIdle"
 runner=Combat.new()
-assert(runner:step(obs,0).item=="well_done_steak")
-obs.item_pending,obs.pending_item_name=true,"well_done_steak"
-assert(runner:step(obs,1)==nil,"avoid cancelling the camp meal with a mount")
-obs.max_health=150
-assert(runner:step(obs,3).action=="mount")
+assert(runner:step(obs,0).action=="mount", "the mod owns the health cap")
 print("mobility: passed")

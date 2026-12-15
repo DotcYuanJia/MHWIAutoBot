@@ -1,3 +1,4 @@
+local Attention=require("orange.rey_target")
 -- Fit a bank-2 body motion to the visible endpoint cloud. Use the clip
 -- only for relative changes. World-space anchors always come from physics
 -- or the active pre-key on that same enemy, never a previous attack.
@@ -53,7 +54,7 @@ end
 
 function M.solve(f,o,now)
     if o.motion_bank_id~=2 or not o.action_frame or not o.motion_id or not f.shapes or #f.shapes<2
-        or o.target_profile~="rey_dau" or o.quest_id~=450 or o.target_legendary~=2 or o.mounted then return end
+        or o.target_profile~="rey_dau" or not Attention.assigned(o) or o.target_legendary~=2 or o.mounted then return end
     local id=f.preview and f.preview.id or o.motion_id
     local request=f.shapes[1].request
     if not id or not request or request>=100 then return end

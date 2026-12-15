@@ -96,7 +96,7 @@ class Frame:
     @classmethod
     def get(cls, r):
         if (not valid(r) or r.get("phase") != "hunt" or not r.get("boot") or not r.get("session")
-                or str((r.get("quest") or {}).get("asset_id")) != "600100"
+                or str((r.get("quest") or {}).get("asset_id")) not in ("600100","650002")
                 or not all(val(r.get(k)) for k in ("sequence", "elapsed", "observed_at", "line"))):
             return None
         o = r["obs"]
@@ -294,8 +294,8 @@ def branches(events, field):
 
 
 def table(windows, inputs, stalls, excluded, names):
-    report = ["# 无言的闪光 · 近身反击机会", "",
-        "样本按任务 600100、煌雷龙历战王、大剑、前台、同一会话和目标实例筛选。"
+    report = ["# 历战王煌雷龙 · 近身反击机会", "",
+        "样本按任务 600100 或 650002、煌雷龙历战王、大剑、前台、同一会话和目标实例筛选。"
         "日志顺序为 " + "、".join(names) + "。离线复盘不改写策略。",
         "",
         "## 普通攻击从哪里发出", "",

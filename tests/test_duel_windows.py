@@ -35,7 +35,8 @@ class DuelWindows(unittest.TestCase):
         report = text_report(Path("pilot.jsonl"), s)
         self.assertIn("11 分 02.19 秒", report)
         self.assertIn("| cVerticalSlash | 1 | 1/1 | 400.0", report)
-        self.assertIn("入箱记录不完整", report)
+        self.assertNotIn("入箱记录不完整", report)
+        self.assertIn("结算页面已关闭", report)
 
     def test_interrupted_or_wrong_result(self):
         self.assertFalse(measure(hunt()[1:])["cleared"])

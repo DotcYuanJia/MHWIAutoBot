@@ -1,24 +1,33 @@
 -- Inventory, retry limits and item receipts. No movement or attack selection.
-local RideSupply=require("orange.ride_supply")
 local Rules=require("orange.policy.rules")
 local number=Rules.number
 local M={}
+local Stow=require("orange.stow")
 
-local buffs = {
-    {group = "drug", items = {"mega_demondrug", "demondrug"}},
-    {group = "seed", items = {"might_seed"}},
-    {group = "powder", items = {"demon_powder"}},
-}
+local mobile_actions = {cIdle = true, cRun = true, cRunStop = true, cWalk = true, cDash = true}
 
-local buff_ready_actions = {cIdle = true, cRun = true, cRunStop = true, cWalk = true, cDash = true}
+-- A delayed pouch acknowledgement blocks another item, not a legal
+-- melee response. Keep real item animations and unknown states protected.
+local quick_healing={max_potion=true,ancient_potion=true,dust_of_life=true,lifepowder=true}
+local drinks={potion=true,mega_potion=true}
+function M.busy(o)
+    if not o.item_pending then return false end
+    local name=o.pending_item_name
+    local h=(o.hunter_action_name or ""):match("([%w_]+)$")
+    if not (drinks[name] or quick_healing[name]) or not h or h:match("^cUseItem") or o.mounted then return true end
+    if o.drawn==true and o.weapon_type==0 then return false end
+    return not (o.move_action_enabled and (mobile_actions[h] or h=="cDashStop" or h=="cMove" or h=="cMoveStop"))
+end
 
 function M:can_use(obs, item, now)
-    if obs.item_pending == true or now < (self.next_item or 0) then return false end
+    if obs.item_pending or self.radial_queue or now < (self.next_item or 0) or (Stow.lock(obs) or 0)>0 then return false end
     local inventory = obs.inventory or {}
     if not (number(inventory[item]) and inventory[item] > 0) then return false end
     if self.config.items and self.config.items[item] == false then return false end
     local miss=self.unverified and self.unverified[item]
     if miss and miss.count==inventory[item] and miss.failures>=2 then return false end
+    local quick=self.missed_on_foot and self.missed_on_foot[item]
+    if quick and not obs.mounted and quick.count==inventory[item] and now<quick.after then return false end
     local retry = self.retries[item]
     return not retry or retry.count ~= inventory[item] or now >= retry.after
 end
@@ -27,9 +36,20 @@ end
 -- fell. Avoid alternating two four-second timeouts at critical HP. This
 -- applies only to the same unchanged stack and resets on a new hunt.
 function M:powder_receipt(job,left,consumed)
-    if job.name~="dust_of_life" and job.name~="lifepowder"
-        and not (self.config and self.config.input_backend=="gamepad"
-            and (job.name=="might_seed" or job.name=="demon_powder")) then return end
+    -- Acknowledging a GUI request is not the same as using the stack.
+    -- Stop alternating two unanswered four-second requests during a
+    -- retreat. Mounted use still works independently of the foot path.
+    if (job.name=="max_potion" or job.name=="ancient_potion")
+        and self.config and self.config.input_backend=="gamepad" and job.at then
+        self.missed_on_foot=self.missed_on_foot or {}
+        if consumed or left~=job.count then
+            self.missed_on_foot[job.name]=nil
+        elseif job.mounted==false and number(left) then
+            self.missed_on_foot[job.name]={count=left,after=job.at+60}
+        end
+        return
+    end
+    if job.name~="dust_of_life" and job.name~="lifepowder" then return end
     if not number(left) or not number(job.count) then return end
     self.unverified=self.unverified or {}
     local previous=self.unverified[job.name]
@@ -38,8 +58,6 @@ function M:powder_receipt(job,left,consumed)
     self.unverified[job.name]={count=left,failures=misses+1}
 end
 
-local drinks = {potion=true, mega_potion=true}
-local quick_healing = {max_potion=true,ancient_potion=true,dust_of_life=true,lifepowder=true}
 local function item_mode(item) return drinks[item] and "drink" or "quick" end
 
 function M:reserve_item(obs, item, now)
@@ -70,26 +88,11 @@ function M:item_rejected(item, now)
     self.next_item = now + 0.35
 end
 
-function M:buff_item(obs, now, quick_only)
-    if RideSupply.pilot(self,obs) and obs.mounted~=true and obs.playing==true then return end
-    -- A failed buff request used to leave a four-second receipt open
-    -- over both flash knockdowns in a8f64d. Keep those frames for Y.
-    if self.config.input_backend=="gamepad" and obs.quest_id==450 and obs.target_id==23
-        and obs.in_combat and (obs.exchange and obs.exchange.stage=="topple"
-            or obs.weak_damage_action or obs.target_airborne or obs.sleep_active) then return end
-    for _, buff in ipairs(buffs) do
-        local remaining = (obs.buffs or {})[buff.group]
-        if remaining == false or remaining == 0 then
-            for _, item in ipairs(buff.items) do
-                if (not quick_only or not drinks[item]) and self:can_use(obs, item, now) then return item end
-            end
-        end
-    end
-end
-
 function M:heal_item(obs, now, quick_only)
     if not number(obs.health_ratio) or obs.health_ratio <= 0 or obs.health_ratio > 0.68 then return nil end
     if obs.target_profile=="rey_dau" then
+        if not quick_only and self.config.input_backend=="gamepad" and self.missed_on_foot
+            and next(self.missed_on_foot) and self:can_use(obs,"mega_potion",now) then return "mega_potion" end
         local low = obs.health_ratio < .43
         local choices = low and {"max_potion","ancient_potion","dust_of_life","lifepowder"}
             or {"dust_of_life","lifepowder","max_potion","ancient_potion"}
@@ -115,5 +118,5 @@ end
 
 M.drinks=drinks
 M.quick_healing=quick_healing
-M.buff_ready_actions=buff_ready_actions
+M.mobile_actions=mobile_actions
 return M

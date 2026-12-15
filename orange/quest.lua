@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 local Q = {}
 local Camp = require("orange.camp")
 local Catalog = require("orange.catalog")
@@ -96,7 +97,7 @@ local function check(goal)
     -- convenience flags also matched ordinary EM_BOSS_HUNTING missions.
     local reason = ValueType.new(sdk.find_type_definition("System.Int32"))
     if not static("app.QuestUtil","checkAcceptable(System.Int32, app.cActiveQuestData)",reason:get_address(),quest) then
-        if reason.m_value == 32768 then return nil, "前置任务尚未满足 · " .. goal.title end
+        if reason.m_value == 32768 then return nil, "Quest prerequisites unmet for " .. goal.title end
         return nil, "Game rejected quest, reason " .. tostring(reason.m_value)
     end
     return quest,goal.title
@@ -139,7 +140,7 @@ function Q.depart(goal,operation)
         ".ctor(app.cStartPointInfo.START_POINT_TYPE, app.GimmickDef.ID, System.Int32, app.PlayerDef.LAYOUT_ID)",
         enum("app.cStartPointInfo.START_POINT_TYPE","BASE_CAMP"), base, 0, -1)
     local camp_reason
-    if prepared_asset=="600100" then camp,camp_reason=Camp.choose(prepared,camp,goal)
+    if ReyTarget.event(prepared_asset) then camp,camp_reason=Camp.choose(prepared,camp,goal)
     else camp_reason="Stage base camp" end
     local args = make("app.cQuestAcceptArg",".ctor(app.cStartPointInfo, System.Guid, System.Int64)",
         camp, ValueType.new(sdk.find_type_definition("System.Guid")), static("app.QuestUtil","getUTCTime()"))

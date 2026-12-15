@@ -1,9 +1,13 @@
-"""Observe attack cycles and the 10-minute budget for a single 600100 trace."""
+"""Observe attack cycles and the 10-minute budget for one Rey Dau event."""
 from collections import Counter, defaultdict
 from pathlib import Path
 import argparse
 import json
 import statistics
+if not __package__:
+    import sys
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from autobot.quests import rey_mission
 
 def stream(path):
     with path.open("rb") as f:
@@ -20,7 +24,7 @@ def name(value):
 def same_hunt(r):
     o=r.get("obs") or {}
     return (r.get("foreground") and o.get("playing") and not o.get("loading") and
-            o.get("quest_id")==450 and o.get("target_id")==23 and o.get("target_legendary")==2 and
+            rey_mission(o,r.get("quest")) and o.get("target_id")==23 and o.get("target_legendary")==2 and
             o.get("target_found") and o.get("target_unique_index") is not None)
 
 def state(r):
@@ -64,7 +68,7 @@ def measure(rows):
             previous=None
             continue
         t=r["elapsed"]
-        s_id=(r.get("session"),r.get("boot"),o["target_unique_index"])
+        s_id=(r.get("session"),r.get("boot"),o["target_unique_index"],o["quest_id"])
         active.add(s_id)
         if start is None:
             start=t
@@ -95,9 +99,13 @@ def measure(rows):
     full=(bool(hp) and initial is not None and abs(initial-hp)<.5 and not blurred and len(active)==1
         and departure is not None and all(departure) and departure==next(iter(active))[:2]
         and departure==(last.get("session"),last.get("boot")))
+    goal=last.get("quest") or {}
+    event=str(goal.get("asset_id"))
+    mission=goal.get("mission_id",450 if event=="600100" else None)
     cleared=(full and last.get("outcome")=="success" and last.get("phase")=="complete"
-        and result.get("mission_id")==450 and result.get("members")==1 and result.get("weapon_type")==0
-        and result.get("end_type")==2 and (last.get("quest") or {}).get("asset_id")=="600100" and duration>0)
+        and result.get("mission_id")==mission==next(iter(active))[3] and result.get("members")==1
+        and result.get("weapon_type")==0 and result.get("end_type")==2 and duration>0
+        and event==("600100" if mission==450 else "650002"))
     return dict(first=first-start if first is not None else None,counts=counts,spans=spans,
                 result=result,duration=duration,cleared=cleared,full=full,trace=last.get("session"),
                 hp=hp,hp600=hp600,hits=list(hits.values()),last=marked or {},
@@ -121,12 +129,7 @@ def text_report(path,result):
         health=m["hp"]
         lines.append(f"按目标总血量计算，此次平均每分钟扣除 {health*60/sec:.0f} 点。"
                      f"要在 10 分钟内讨伐，含赶路和换区，平均至少需要 {health/10:.0f} 点。")
-        claims=m["loot"].get("claims") or {}
-        received=all((claims.get(k) or {}).get("verified") and claims[k].get("sent_to_box") and
-                     claims[k].get("remaining")==0 for k in ("REWARD","JUDGE"))
-        lines.append(f"记录到 {m['counts']['zero']} 次血量归零和 {m['loot'].get('carve_animations',0)} 次剥取动作。"
-                     +(f"任务奖励 {claims['REWARD'].get('initial','未知')} 栏、鉴定奖励 {claims['JUDGE'].get('initial','未知')} 栏均已确认入箱。"
-                       if received else "入箱记录不完整。"))
+        lines.append(f"记录到 {m['counts']['zero']} 次血量归零和 {m['loot'].get('carve_animations',0)} 次剥取动作。结算页面已关闭。")
     lines.extend(["","## 时间分配","","| 当前动作 | 秒 | 占可比时间 |","|---|---:|---:|"])
     total=sum(m["spans"].values())
     for key,val in m["spans"].most_common():

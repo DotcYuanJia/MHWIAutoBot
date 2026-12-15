@@ -2,11 +2,14 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [MIT](LICENSE)
 
-Steam 版『モンスターハンターワイルズ』のオフライン用ソロ狩猟ボットです。大剣のハンターとオトモアイルーで、受注から狩猟、剥ぎ取り、報酬の受け取り、帰還までを自動で進めます。
+Steam 版『モンスターハンターワイルズ』のオフライン用ソロ狩猟ボットです。大剣のハンターとオトモアイルーで、受注、追跡、戦闘、剥ぎ取り、報酬の受け取りまでを自動化します。リザルト画面を閉じると入力が止まります。
 
-**歴戦王レ・ダウ · クエスト `600100` · 17分59秒63 · 力尽きた回数 0** · [実戦で使用した戦闘コード](https://github.com/DotcYuanJia/MHWIAutoBot/commit/754ea9ef9fa38f9bae2d4782a3d888712e3252b2)
+| 歴戦王レ・ダウ | クエスト ID | ソロクリア |
+| --- | --- | ---: |
+| 10★ 楼蘭の睥睨者 | `650002` | **24:31.79** |
+| 8★ 無言の閃耀 | `600100` | [17:59.63](https://github.com/DotcYuanJia/MHWIAutoBot/commit/754ea9ef9fa38f9bae2d4782a3d888712e3252b2) |
 
-戦闘判断を段階ごとに分割しました。空中からのレールガンに合わせて着地点に回り込み、露出した弱点や傷口には集中貫通斬りを使います。睡眠時には真・溜め斬りの最終段で頭部を狙います。その後の強なぎ払いからの連携、防御のタイミング、地形に応じた経路選択の修正は、ログの再生でのみ確認しています。
+隙を先読みして溜め始め、相手の動きに応じてタックル、ガード、相殺斬り上げ、回避に切り替えます。角に弱点が露出したら集中貫通斬りを狙います。吹き飛ばされた後は追撃の危険がなければすぐに起き上がります。セクレトは移動、離脱、回復、研磨に使います。
 
 <p align="center">
   <img src="docs/media/rey-roar-tackle.gif" width="49%" alt="咆哮にタックル" />
@@ -28,22 +31,22 @@ python bot.py install
 
 ゲームが起動中なら、REFramework の **ScriptRunner → Reset scripts** を選んでパネルを閉じます。オフラインのキャンプで大剣を装備し、Xbox の標準ボタン配置と長押しの集中モードを選びます。
 
-`Start Hunt.cmd` を開き、クエスト ID を入力するか Enter で `600100` を選び、ゲームに戻ります。**F8 で入力を停止**します。停止後もクエストの時間は進む場合があります。狩猟ではアイテムを消費します。
+[Start Hunt.cmd](Start%20Hunt.cmd) を開き、10★ なら `650002` を入力し、8★（`600100`）ならそのまま Enter を押してゲームに戻ります。**F8 で入力を停止**します。停止後も制限時間は進む場合があります。狩猟ではアイテムを消費します。食事や強化効果は別途管理してください。
 
-キーボードとマウスを使う場合、ドライバーと最初のコマンドを省き、`python bot.py run --quest 600100 --input keyboard` で開始します。
-
-既定のクエストは `600100` です。他のクエストでは個別に戦闘の検証が必要です。
+キーボードとマウスを使う場合、ドライバーと最初のコマンドを省き、`python bot.py run --quest 650002 --input keyboard` で開始します。
 
 <details>
-<summary>その他のコマンドとオフラインテスト</summary>
+<summary>検索、レポート、録画、オフラインテスト</summary>
 
-`MH_WILDS_GAME_DIR` でゲームのフォルダーを指定できます。`check` の実行中はゲームに戻ってください。
+クエスト名とモンスター名は英語、簡体字中国語、日本語で検索できます。戦闘の調整は上記の 2 クエストが中心です。`MH_WILDS_GAME_DIR` でゲームの場所を指定できます。`check` の実行中はゲームに戻ってください。
 
 ```powershell
-python bot.py list --quest 600100
-python bot.py check --quest 600100
-python bot.py --help
+python bot.py list --quest "レ・ダウ"
+python bot.py check --quest 650002
+python bot.py run --quest 650002
 ```
+
+英語のレポートとログは `runs/` に保存されます。中国語の詳細版は `python analyze_hunt.py --lang zh-CN runs/<trace>.jsonl` に実際のログのパスを指定して作成できます。[ゲーム録画](capture/README.md) は任意です。
 
 ```powershell
 python -m pip install numpy lupa

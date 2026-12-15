@@ -48,6 +48,8 @@ function M.step(self,obs,now,ctx)
         if not nearby_shape and not (ground or spark or timed_shot or close_beam) then
             local input,why=Offset.release_bite(self,obs,now,hunter,move,cast)
             if input then return input,why end
+            input,why=Offset.correct_charge(self,obs,now,hunter,move,cast)
+            if input then return input,why end
         end
         local winding = hunter == "cIdleToParryCharge" or hunter == "cParryCharge"
         local striking = hunter == "cParrySlash" or hunter == "cParrySlashForward"
@@ -93,6 +95,15 @@ function M.step(self,obs,now,ctx)
         and obs.distance>=24 and glide_contact then
         local key,note=Wing.return_line(self,obs,now,self.hunter_move,move)
         if note then return key,note end
+    end
+    -- Own the wind-up while 474 is still available. A normal guard can
+    -- turn the identical button chord into the much slower 338 branch.
+    if self.config.input_backend=="gamepad" and Offset.body_tell(move,obs)
+        and Offset.initiative(obs,move)
+        and not (nearby_shape or body_eta or ground or spark or timed_shot or close_beam or fireball) then
+        ctx.offset_checked=true
+        local key,note=self:plan_offset(obs,now,move,false,true)
+        if key then return key,note end
     end
     if not reach or obs.distance > reach or obs.mounted == true then return nil end
     if not obs.exchange and not fireball and not nearby_shape and not timed_shot and not close_beam and not king

@@ -1,3 +1,4 @@
+local ItemBusy=require("orange.policy.items").busy
 local Attention=require("orange.rey_target")
 -- Route defensive inputs in transitions where movement availability and
 -- weapon availability disagree. No normal attack is authorised here.
@@ -5,13 +6,14 @@ local Plan=require("orange.gs_planner")
 local Defense=require("orange.gs_defense")
 local Hit=require("orange.hit_policy")
 local Storm=require("orange.storm_guard")
+local Windows=require("orange.instinct_windows")
 local R={}
 local moving={cRun=true,cDash=true,cRunStop=true,cDashStop=true,cWalkStop=true,cIdle=true}
 local rise={cDownFaceUpStandUp=true,cDownFaceDownStandUp=true,cDownFaceUpToMove=true,cDownFaceDownToMove=true,
     cSlidingSlash2Land=true}
 local function pilot(o)
     return o.target_found and o.target_unique_index and o.target_profile=="rey_dau" and o.target_id==23
-        and o.target_legendary==2 and o.quest_id==450 and o.weapon_type==0 and o.mounted==false
+        and o.target_legendary==2 and Attention.assigned(o) and o.weapon_type==0 and o.mounted==false
         and o.target_object_address and (o.health_ratio or 0)>0 and not (o.result or o.ending or o.loading)
 end
 
@@ -32,7 +34,79 @@ local function block(c,o,t,hold,why)
     return c:emit(t,.09,"guard",why,{duration=hold+.045})
 end
 
-function R.rise(c,o,t,h,m)
+-- The move flag is false throughout the prone loop. A brief left-stick
+-- input requests a rise without the sprint, sheathe or dodge edge.
+local function grounded(c,o,t,h,m,category)
+    local p=o.player_position
+    if not (c.config and c.config.input_backend=="gamepad" and o.quest_asset_id=="650002"
+        and o.prone and not o.damage_action and m and h and o.bearing_deg and o.distance
+        and (h:match("^cLandSmash") or h:match("^cSmashSmallLand"))
+        and (o.hunter_motion_bank_id==14 or o.hunter_motion_bank_id==7)
+        and p and p.x and p.y and p.z) then c.rise_probe=nil;return end
+    local a=c.rise_probe
+    if not a or a.h~=h or a.uid~=o.target_unique_index or t<a.at or t-a.at>.35 then
+        a={h=h,uid=o.target_unique_index,at=t,x=p.x,y=p.y,z=p.z}
+        c.rise_probe=a
+    end
+    local dt=t-a.at
+    if dt>=.046 then
+        local speed=((p.x-a.x)^2+(p.y-a.y)^2+(p.z-a.z)^2)/dt^2
+        a.still=speed<=2.5^2 and (a.still or 0)+dt or 0
+        a.x,a.y,a.z,a.at=p.x,p.y,p.z,t
+    end
+    if c.charge_until then
+        c.charge_until,c.charge_action,c.ordinary_charge=nil,nil,nil
+        return c:emit(t,.05,"release","clear charge on landing")
+    end
+    if c.rescue and not c.rescue.riding_since and t-(c.rescue.requested or t)<2.1 then
+        return nil,"allow the requested Seikret pickup"
+    end
+    -- Static and projected fields are checked separately. Distant
+    -- traces behind the hunter must not consume the entire get-up.
+    local q=o.hit_forecast
+    local reason
+    if (a.still or 0)<.10 then reason="landing"
+    elseif o.body_attack_read_error or o.ground_sensor_error or o.rail_sensor_error then reason="sensor"
+    elseif o.storm or o.ground_escape or o.rail_escape or o.beam_risk then reason="field"
+    elseif q and (q.entry or q.eta or q.overlap) or (o.body_attack_shapes or 0)>0
+        and (o.body_attack_distance or 0)<6 then reason="contact" end
+    if not reason then
+        for _,e in ipairs(o.ground_events or {}) do
+            if not e.at or not e.x or not e.z or not e.radius
+                or e.at>=t-.32 and e.at<t+1.42 and (e.x-p.x)^2+(e.z-p.z)^2<(e.radius+1.4)^2 then
+                reason="discharge";break
+            end
+        end
+    end
+    local w=not reason and o.rey_tempo and Windows.read(c,o,t,m)
+    if not reason and (o.enemy_intent and o.enemy_intent.change_requested
+        or m=="cSlashRightDouble" or m=="cSlashLeftDouble" or m=="cToRailgunShortRangeTakeOff"
+        or category=="aim" or category=="glide" and (not w or w.phase~="after")
+        or category=="beam" and (not w or w.phase~="after")
+        or (category=="swing" or category=="area") and not (w and w.phase=="after")
+            and (o.distance<18 or m:find("BladeSwing",1,true))) then reason="follow_up" end
+    if not reason and w and w.phase=="before" and w.left<1.25 then reason="impact" end
+    if not reason and o.drawn==nil then reason="posture" end
+    if reason then
+        o.ground_recovery={choice="hold",why=reason}
+        return nil,"stay down through a pending attack or landing"
+    end
+    if t<(a.again or 0) then return nil,"await the observed stand-up transition" end
+    local yaw=o.bearing_deg
+    if o.distance<4.5 or (o.health_ratio or 1)<.30 then
+        yaw=yaw+(c.side=="left" and -90 or 90)
+    end
+    a.again=t+.26
+    o.ground_recovery={choice="rise",from=h,clip=o.hunter_motion_id,frame=o.hunter_action_frame,yaw=yaw}
+    return c:emit(t,.06,"strafe","stand up on a clear line",
+        {duration=.17,move_yaw=yaw,stick=.86,sprint=false,exit_focus=true})
+end
+function R.rise(c,o,t,h,m,category)
+    o.ground_recovery=nil
+    if pilot(o) then
+        local i,note=grounded(c,o,t,h,m,category)
+        if note then return i,note end
+    else c.rise_probe=nil end
     if not pilot(o) or not h or not o.drawn or o.damage_action then return end
     -- L2709 sent Shift during a prone 14/65 and locked 20/169 into
     -- sheathing in the middle of the close railgun. No movement lease
@@ -115,7 +189,7 @@ end
 function R.running_guard(c,o,t,h,m,q)
     if not pilot(o) or o.drawn~=false or o.prone or o.damage_action or o.guard_active
         or not moving[h] or o.move_action_enabled~=true or math.abs(o.facing_bearing_deg or 180)>40
-        or (o.health_ratio or 0)<.19 or (o.stamina_ratio or 0)<.42 or o.item_pending or c.tackle_setup
+        or (o.health_ratio or 0)<.19 or (o.stamina_ratio or 0)<.42 or ItemBusy(o) or c.tackle_setup
         or c.charge_until or c.offset_cast or t<(c.next_evade or 0) or t<(c.guard_until or 0)
         or o.ground_escape or o.storm or (o.enemy_intent and o.enemy_intent.change_requested) then return end
     if q and q.source=="active" and q.entry and q.entry>=.063 and q.entry<=.285

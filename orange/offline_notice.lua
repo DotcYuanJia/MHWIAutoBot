@@ -1,3 +1,4 @@
+local ReyTarget=require("orange.rey_target")
 -- Only these localized, single-choice dismissal notices are in scope.
 -- Network/net.msg.23: Net_Common_007 and Net_Common_008_1.
 -- Reference/refbutton.msg.23: RefButton_0004 (Close).
@@ -33,7 +34,7 @@ end
 
 function N.step(s,gui,o,now)
     o.offline_notice=nil
-    if o.quest_id~=450 or not o.playing or o.loading or o.ending or o.result
+    if not ReyTarget.mission(o) or not o.playing or o.loading or o.ending or o.result
         or not o.player_ready or o.health==nil or o.health<=0 then
         s.name,s.after=nil,nil
         return

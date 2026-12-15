@@ -124,7 +124,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs",nargs="+",type=Path)
     results=[metrics(p)for p in parser.parse_args().logs]
-    print("# 无言的闪光 · 战斗节奏与骑乘距离\n")
+    print("# 历战王煌雷龙 · 战斗节奏与骑乘距离\n")
     print("以游戏结算时间为分母，含赶路、力尽和复归。进攻与防守只计前台已派发指令。"
           "回避含取消后摇与飞扑，不能全部当成无效翻滚。明显掉血取同一目标前台间隔 ≤0.65 秒的相邻样本净降至少 10 点，"
           "会漏掉后台或读数中断时的受击。体力归零则单列所有可见变化。")

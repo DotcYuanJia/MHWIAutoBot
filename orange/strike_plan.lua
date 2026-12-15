@@ -1,3 +1,5 @@
+local ItemBusy=require("orange.policy.items").busy
+local ReyTarget=require("orange.rey_target")
 -- Press and intercept decisions are made from one hunter/monster sample.
 -- A forecast is never a replacement for a collision or an enabled cancel.
 local Cost=require("orange.gs_cost")
@@ -28,9 +30,9 @@ local function route(o,h)
 end
 
 local function fresh(c,o,h)
-    return o.exchange and o.rey_tempo and o.quest_id==450 and o.target_legendary==2 and o.target_id==23
+    return o.exchange and o.rey_tempo and ReyTarget.assigned(o) and o.target_legendary==2 and o.target_id==23
         and o.target_found and o.target_profile=="rey_dau" and o.target_unique_index and o.target_object_address
-        and o.weapon_type==0 and not o.mounted and not o.prone and not o.damage_action and not o.item_pending
+        and o.weapon_type==0 and not o.mounted and not o.prone and not o.damage_action and not ItemBusy(o)
         and not o.loading and not o.ending and not o.wakeup and not o.result and o.in_combat==true
         and o.aim_candidate_uid==o.target_unique_index and type(o.aim_candidates)=="table"
         and o.bearing_deg and o.facing_bearing_deg and (o.aim_age or 1)<=.18 and (o.aim_age or 1)>=0
@@ -210,7 +212,7 @@ end
 local function clear(o)
     return not (o.storm or o.ground_escape or o.beam_risk or o.ground_events or o.beam_events
         or o.rail_escape or o.rey_spark_frame or (o.body_attack_shapes or 0)>0 or o.guard_active
-        or o.body_attack_read_error or o.item_pending or o.prone or o.damage_action
+        or o.body_attack_read_error or ItemBusy(o) or o.prone or o.damage_action
         or o.enemy_intent and (o.enemy_intent.change_requested or o.enemy_intent.end_requested))
 end
 

@@ -8,9 +8,18 @@ local Duel=require("orange.duel")
 local Wing=require("orange.wing_intercept")
 local FieldRoute=require("orange.field_route")
 local Approach=require("orange.approach")
+local Instinct=require("orange.instinct")
 local M={}
 
 function M.step(self,obs,now,intent,detail)
+    if intent and intent.instinct and (intent.action=="dodge" or intent.action=="guard") then
+        self.block_aim_until=now+(intent.duration or .16)+.035
+    end
+    if obs.hunt_mode=="seikret" or obs.hunt_mode=="rescue" or obs.hunt_mode=="travel" then
+        Progress.interrupt(self)
+        Lifecycle.record(self,obs,now,intent,detail)
+        return intent,detail
+    end
     local route,start=GSPlan.roll_input(obs,self.hunter_move,intent)
     if route=="wait" then
         self.next_input=now+.065
@@ -40,13 +49,26 @@ function M.step(self,obs,now,intent,detail)
         Progress.interrupt(self)
     end
     if not (obs.air_rail and obs.air_rail.control
-        or intent and (intent.rear_step or intent.rear_strike)) then
+        or intent and (intent.rear_step or intent.rear_strike or intent.instinct or intent.horn_route)) then
         local guided,order,note=Wing.guide(self,obs,now,intent,detail)
         if guided then intent,detail=order,note
         else intent,detail=Duel.guide(self,obs,now,intent,detail) end
     end
-    intent,detail=FieldRoute.guide(self,obs,now,self.hunter_move,intent,detail)
-    intent,detail=Approach.choose(self,obs,now,self.hunter_move,self.last_move,intent,detail)
+    if not (intent and (intent.instinct or intent.horn_route)) then
+        intent,detail=FieldRoute.guide(self,obs,now,self.hunter_move,intent,detail)
+        intent,detail=Approach.choose(self,obs,now,self.hunter_move,self.last_move,intent,detail)
+    end
+    -- A route chosen after the first gate is still a real sprint.
+    if intent and intent.sprint then
+        local reserved=GSPlan.keep_drawn(obs,self.hunter_move,intent)
+        if reserved then
+            detail=reserved
+            self.next_input=math.min(self.next_input,now+.08)
+        end
+    end
+    FieldRoute.roll_lane(self,obs,now,self.hunter_move,intent)
+    intent,detail=FieldRoute.roll_input(self,obs,now,self.hunter_move,intent,detail)
+    Instinct.record(self,obs,now,intent)
     Lifecycle.record(self,obs,now,intent,detail)
     return intent,detail
 end

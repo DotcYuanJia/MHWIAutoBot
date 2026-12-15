@@ -6,6 +6,10 @@ import json
 import math
 from pathlib import Path
 from statistics import median
+if not __package__:
+    import sys
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from autobot.quests import rey_mission
 
 
 NATIVE = Path(__file__).resolve().parent / "native" / "rey_motion.json"
@@ -144,7 +148,7 @@ def analyze(rows, tracks):
         out.recorded += 1
         o, t = row.get("obs") or {}, row.get("elapsed")
         pilot = (row.get("foreground") is True and row.get("phase") in ("hunt","travel") and number(t)
-                    and o.get("quest_id") == 450 and o.get("target_id") == 23
+                    and rey_mission(o,row.get("quest")) and o.get("target_id") == 23
                     and o.get("target_legendary") == 2 and o.get("target_found") is True
                     and number(o.get("target_unique_index")) and o["target_unique_index"] >= 0)
         eligible = pilot and row.get("phase") == "hunt"
@@ -259,7 +263,7 @@ def fmt(x):
 
 def markdown(reviews):
     lines=["# 历战王煌雷龙翼刃与滑翔复盘","",
-           "仅计任务 450 的前台交战样本。掉血事件按相邻采样间隔 ≤0.45 秒且体力下降 ≥8 统计。"
+           "仅计历战王煌雷龙单怪活动的前台交战样本。掉血事件按相邻采样间隔 ≤0.45 秒且体力下降 ≥8 统计。"
            "身体近接需该动作原生请求号匹配，且掉血当时或前 0.22 秒内，已启用的判定表面距猎人 ≤2.5 米。",
            "", "延迟雷候选依据同一动作叶中实际跨过的创建键。普通/强化 SparkReady 没有伤害盒，"
            "其寿命结束才会产生有碰撞的子弹。用本机轨道、寿命和采样时间估计子弹窗口，两端留 0.10 秒误差。"

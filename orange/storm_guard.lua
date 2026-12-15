@@ -1,3 +1,4 @@
+local Attention=require("orange.rey_target")
 -- Delayed electric fields have their own clock. Their owner may have
 -- changed action before a pulse. A submitted R is not proof of a guard.
 local S={}
@@ -29,7 +30,7 @@ end
 function S.observe(c,o,now,m,h)
     o.storm,o.storm_result=nil,nil
     if not o.target_found or not o.target_unique_index or o.target_profile~="rey_dau"
-        or o.quest_id~=450 or o.target_legendary~=2 or not point(o.player_position)
+        or not Attention.assigned(o) or o.target_legendary~=2 or not point(o.player_position)
         or o.weapon_type~=0 or o.loading or o.mounted or (o.health_ratio or 0)<=0 then
         c.storm=nil
         return

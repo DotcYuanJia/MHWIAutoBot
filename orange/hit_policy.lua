@@ -1,3 +1,4 @@
+local Attention=require("orange.rey_target")
 -- Consume geometric evidence only for the assigned on-foot hunt. The
 -- motion fallback remains available for incomplete or out-of-date frames.
 local P={}
@@ -9,7 +10,7 @@ local permits={[225]=true,[226]=true,[86]=true,[87]=true,[128]=true,[129]=true,
 function P.read(o,now)
     local q=o.hit_forecast
     if not q or not q.at or now<q.at or now-q.at>.08 or not o.target_unique_index
-        or q.uid~=o.target_unique_index or o.quest_id~=450 or o.target_profile~="rey_dau"
+        or q.uid~=o.target_unique_index or not Attention.assigned(o) or o.target_profile~="rey_dau"
         or o.target_legendary~=2 or o.weapon_type~=0 or o.target_found~=true
         or o.mounted or o.damage_action or o.prone or o.loading or o.ending or o.result or o.wakeup
         or q.state=="disabled" or q.state=="stale" or o.body_attack_read_error then return end

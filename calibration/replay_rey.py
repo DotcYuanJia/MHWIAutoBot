@@ -8,6 +8,10 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if not __package__:
+    import sys
+    sys.path.insert(0, str(ROOT))
+from autobot.quests import rey_mission
 CASES = {
     "c72561": (154.078, 203.375),
     "d01940": (174.922, 352.813),
@@ -68,10 +72,10 @@ def replay(path, times, root=ROOT, observe=None, prepare=None):
         o = r.get("obs") or {}
         if not (r.get("foreground") and r.get("phase") in ("hunt","travel")
                 and r.get("observed_at") is not None and o.get("target_found")
-                and o.get("quest_id")==450 and o.get("target_profile")=="rey_dau"):
+                and rey_mission(o,r.get("quest")) and o.get("target_profile")=="rey_dau"):
             session=last=None
             continue
-        key = r.get("session"),r.get("boot"),o.get("target_unique_index"),r.get("input_backend")
+        key = r.get("session"),r.get("boot"),o.get("quest_id"),o.get("target_unique_index"),r.get("input_backend")
         if key != session or last is None or not 0<r["observed_at"]-last<=.65:
             bot,session = new(r.get("input_backend")),key
         last=r["observed_at"]
@@ -87,7 +91,9 @@ def replay(path, times, root=ROOT, observe=None, prepare=None):
                       "offset_declined","beam_risk","storm","storm_result","finisher_result","strike_exposure",
                       "exchange","rey_forecast","rey_readback","rey_tempo","rey_selection","early_chain","rescue_deferred",
                       "rey_attention","strike_plan","air_rail","weak_leap","field_route","front_read","approach_cost","jab_recovery",
-                      "rear_attack","decision_stage","decision_change","prediction_hint","chain_hint"):
+                      "rear_attack","decision_stage","decision_change","prediction_hint","chain_hint",
+                      "sheathe_rate","offset_plan","offset_timing","focus_buffer","hunt_mode","offense","interaction",
+                      "clearance","remote_current","radial_status","radial"):
             o.pop(field, None)
         live=lua.table_from(o,recursive=True)
         if prepare:

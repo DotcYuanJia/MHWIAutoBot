@@ -4,6 +4,7 @@ local Rey=require("orange.rey")
 local Candidates=require("orange.combat_candidates")
 local Exchange=require("orange.exchange")
 local StrikePlan=require("orange.strike_plan")
+local Horn=require("orange.horn_opening")
 local Flow=require("orange.policy.flow")
 local Rules=require("orange.policy.rules")
 local number=Rules.number
@@ -19,6 +20,14 @@ function M.read(self,obs,now,ctx)
     local recovery_frames=down_left or Rey.recovery(obs,move)
     obs.rey_recovery_frames=recovery_frames
     Exchange.observe(self,obs,now,move,hunter_move,recovery_frames)
+    -- Use one remaining budget in part selection, movement, primary
+    -- follow-ups and the interaction arbiter. No 'windup' or 'slam'
+    -- time is ever converted into a knockdown.
+    local x=obs.exchange
+    if x and (x.stage=="stagger" or x.stage=="topple") and number(x.frames) then
+        recovery_frames=x.frames
+        obs.rey_recovery_frames=recovery_frames
+    end
     local reach_budget=Exchange.draw_budget(obs,recovery_frames)
     local primary,alternative,choice=Candidates.compare(obs,hunter_move,reach_budget,self.stroke_hit)
     local active=self.config.parts~="shadow" and obs.target_profile=="rey_dau"
@@ -30,6 +39,7 @@ function M.read(self,obs,now,ctx)
             strike=StrikePlan.select(self,obs,now,hunter_move,primary,strike,choice,reach_budget,self.stroke_hit)
         end
     end
+    if active then strike=Horn.select(self,obs,now,move,hunter_move,strike,choice) end
     if recovery_opening(move, obs.motion_id, frame, obs.motion_bank_id) or (obs.in_combat == false
         and (move == "cSunbathing" or move == "cToSunbathingEnd")) then category = "opening" end
     if self.last_move ~= move or not self.move_started then

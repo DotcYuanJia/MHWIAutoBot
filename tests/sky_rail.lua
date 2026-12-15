@@ -78,7 +78,7 @@ do
     o.target_position={x=-720.36,y=-.52,z=1425.58}
     o.head_position={x=-724.36,y=.25,z=1425.58}
     o.bearing_deg,o.enemy_target_age,o.drawn=0,.07,true
-    o.hunter_motion_id,o.hunter_action_frame=3,87.88
+    o.hunter_motion_bank_id,o.hunter_motion_id,o.hunter_action_frame=20,3,87.88
     local i=at(c,o,3,"cWpMoveOff")
     assert(i and i.air_rail=="level" and i.move_yaw==60)
     o.targeting_player=false

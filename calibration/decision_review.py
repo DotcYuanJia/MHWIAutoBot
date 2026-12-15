@@ -5,6 +5,10 @@ import json
 import math
 from pathlib import Path
 from statistics import median
+if not __package__:
+    import sys
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from autobot.quests import rey_mission
 
 
 ATTACKS=("cVerticalSlash","cStrongVerticalSlash","cSpiritVerticalSlash","cSideSlash",
@@ -29,7 +33,7 @@ def event(r):
 def valid(r):
     o=r.get("obs") or {}
     return (r.get("foreground") is True and o.get("playing") is True
-            and o.get("quest_id")==450 and str((r.get("quest") or {}).get("asset_id","600100"))=="600100"
+            and rey_mission(o,r.get("quest"))
             and o.get("target_found") is True and val(o.get("target_unique_index"))
             and o["target_unique_index"]>=0 and not o.get("loading")
             and o.get("hit_tracking") is True and not o.get("hit_hook_error")
@@ -41,8 +45,8 @@ def pair(a,b):
     if not valid(a) or not valid(b) or not 0<b["elapsed"]-a["elapsed"]<=MAX_GAP+1e-9:
         return False
     x,y=a["obs"],b["obs"]
-    if (a.get("boot"),a.get("session"),x["target_unique_index"]) != (
-            b.get("boot"),b.get("session"),y["target_unique_index"]):
+    if (a.get("boot"),a.get("session"),x["target_unique_index"],x["quest_id"]) != (
+            b.get("boot"),b.get("session"),y["target_unique_index"],y["quest_id"]):
         return False
     n,d=y["hit_count"]-x["hit_count"],y["hit_damage"]-x["hit_damage"]
     return (n==0 and d==0) or (n>0 and d>0)
@@ -294,7 +298,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs",nargs="+",type=Path)
     args=parser.parse_args()
-    lines=["# 无言的闪光 · 独立进展与反击窗口","",
+    lines=["# 历战王煌雷龙 · 独立进展与反击窗口","",
            "以猎人命中计数与伤害同时增加为进展。跨部位和阶段连续统计，切后台、换目标、倒地力尽、缺读、计数异常或相隔超过 0.65 秒断开。"
            "未知时间包含上述断点。未命中区间按连续未增加的相邻样本计，是时长下界，可能包含必要的骑乘、撤离和防御。"
            "反击观察截至下一次防御结束、断档、下一次命中或 20 秒，几何可达不等于安全出刀。旧版没有完整的候选信息。",

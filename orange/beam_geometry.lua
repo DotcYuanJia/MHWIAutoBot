@@ -1,3 +1,5 @@
+local Attention=require("orange.rey_target")
+local Stow=require("orange.stow")
 -- Standalone shell hit volumes. A transformed laser, terrain warning,
 -- shooting target and the local shape of a spawned impact are different
 -- measurements. Never promote the last three to a guaranteed safe lane.
@@ -223,10 +225,14 @@ function B.model(e,now)
     return shapes,source
 end
 
-function B.route(o,now,move,release)
+function B.route(o,now,move,release,through)
+    -- The decision window can outlast release+20. Keep measuring
+    -- the same live ray for every frame that can still order a roll.
+    local last=release and release+20
+    if last and through and through>last and through<=release+26 then last=through end
     if not o.beam_events or o.beam_uid~=o.target_unique_index or not o.target_found or o.target_profile~="rey_dau"
-        or o.quest_id~=450 or o.target_legendary~=2 or not o.bearing_deg or not release
-        or not o.action_frame or release-o.action_frame>33 or o.action_frame-release>20 then return end
+        or not Attention.assigned(o) or o.target_legendary~=2 or not o.bearing_deg or not release
+        or not o.action_frame or release-o.action_frame>33 or o.action_frame>last then return end
     local want=family(move)
     local pose=D.pose(o,now)
     if o.mounted and o.player_position and o.player_position.y then
@@ -250,16 +256,18 @@ function B.route(o,now,move,release)
         for i,s in ipairs(shapes) do
             local gap=G.gap(h,s,0,0,0,0)
             low=min(low,gap)
-            if want=="fan" and e.stage~="impact" then
+            if (want=="fan" or want=="large" and #shapes==2) and e.stage~="impact" then
                 if i==1 then direct=min(direct,gap) else fan=min(fan,gap) end
             end
         end
     end
     local lead=max(0,(release-o.action_frame)/63)
-    local info={id=e.id,stage=e.stage,family=e.family,source=source,age=now-e.at,gap=low,lead=lead,count=#shapes,
+    local info={id=e.id,event_at=e.at,stage=e.stage,family=e.family,source=source,age=now-e.at,gap=low,lead=lead,count=#shapes,
         mounted=pose.mounted,shapes=shapes}
     if direct<1000 then info.direct_gap=direct end
-    if fan<1000 then info.fan_gap=fan end
+    if fan<1000 then
+        if want=="large" then info.impact_gap=fan else info.fan_gap=fan end
+    end
     o.beam_risk=info
     if low>4.8 or source=="aim" and low>1.4 then return end
     local p,t=o.player_position,o.target_position
@@ -267,6 +275,18 @@ function B.route(o,now,move,release)
     local speed=o.mounted and 8.5 or lead<.19 and (o.drawn and 5.1 or 7.25) or (o.drawn and 1.85 or 5.5)
     local velocity=pose.velocity or G.zero
     local lag=now-pose.at+.07
+    local clip,frame,rate=Stow.clip(o)
+    if clip then
+        local wait=Stow.lock(o)
+        -- A roll that unlocks too late cannot contribute any travel.
+        if lead<.19 and wait<=lead then
+            lag=now-pose.at+max(.07,wait)
+            speed=7.25
+        else
+            speed=Stow.walk_speed(o,max(.05,lead),5.5)
+        end
+        info.stow={clip=clip,frame=frame,rate=rate,lock=wait,speed=speed}
+    end
     local best,value
     local scores={}
     for sector=0,7 do
@@ -296,26 +316,28 @@ function B.route(o,now,move,release)
 end
 -- 32add4 L6318..30. All eight directions remained deep in the child
 -- sphere, and the sideways roll expired before the delayed contact.
--- Reserve the longer sprint escape for a grounded, sheathed critical
--- situation. Do not convert ordinary lateral clearances into dives.
+-- A deep child explosion can kill from 117 HP. Use the available
+-- escape space as well as health to choose the longer sprint dive.
 function B.deep_escape(c,o,t,h,m)
     local q=o.beam_risk
     if m~="cToRailgunAttack" or not q or q.family~="large" or not c.config
-        or c.config.input_backend~="gamepad" or o.quest_id~=450 or o.target_id~=23
+        or c.config.input_backend~="gamepad" or not Attention.assigned(o) or o.target_id~=23
         or o.target_profile~="rey_dau" or o.target_legendary~=2 or o.weapon_type~=0
         or not o.target_found or not o.target_unique_index or o.beam_uid~=o.target_unique_index
         or not o.in_combat or o.mounted~=false or o.drawn~=false or o.motion_bank_id~=50
-        or not o.motion_id or o.motion_id<163 or o.motion_id>166 or o.item_pending
+        or not o.motion_id or o.motion_id<163 or o.motion_id>166
         or not o.move_action_enabled or not (h=="cDash" or h=="cRunStop" or h=="cRun")
         or o.damage_action or o.prone or o.storm or o.ground_escape or o.slinger_aim_active
-        or (o.stamina or 0)<40 or (o.health_ratio or 1)>.57 or not o.bearing_deg or not o.facing_bearing_deg
-        or not q.lead or q.lead<.037 or q.lead>.37 or not q.sector or not q.scores or #q.scores~=8
+        or (o.stamina or 0)<40 or not o.bearing_deg or not o.facing_bearing_deg
+        or not q.lead or q.lead<.01 or q.lead>.37 or not q.sector or not q.scores or #q.scores~=8
         or q.stage~="warning" or q.source~="terrain" or (q.age or 1)>.64
         or q.count~=2 or (q.gap or 0)>-2.5 or t<(c.next_evade or 0) or c.evaded then return end
     for _,v in ipairs(q.scores) do if v> -2.35 then return end end
+    local deep=(q.impact_gap or 0)<=-4 and o.quest_asset_id=="650002"
+    if not deep and ((o.health_ratio or 1)>.57 or q.lead<.037) then return end
     local side=o.facing_bearing_deg<0 and 1 or -1
     local yaw=(o.bearing_deg+side*147+180)%360-180
-    if q.lead>.128 then
+    if q.lead>.128 or deep and q.lead>.078 and (h~="cDash" or abs(o.facing_bearing_deg)<105) then
         q.response="run_for_dive"
         return c:emit(t,.052,"strafe","run away from an enclosed ground beam",
             {move_yaw=yaw,sprint=true,duration=.187})
